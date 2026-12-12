@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The CI gate for this workspace: formatting, clippy and tests for both
-# crates. Run it from the repo root.
+# The CI gate for this workspace: formatting, clippy and tests for every
+# crate, plus the teams crate's feature sets (default, none, cli only,
+# graph only). Run it from the repo root.
 set -euo pipefail
 
 step() { echo "::endgroup::"; echo "::group::$*"; }
@@ -9,8 +10,13 @@ cargo fmt --all -- --check
 
 step "Lint"
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked -p teams --all-targets --all-features -- -D warnings
+cargo clippy --locked -p teams --all-targets --no-default-features -- -D warnings
 cargo clippy --locked -p messaging-connector --all-targets --features napi -- -D warnings
 
 step "Tests"
 cargo test --locked --workspace
+cargo test --locked -p teams --no-default-features
+cargo test --locked -p teams --no-default-features --features cli
+cargo test --locked -p teams --no-default-features --features graph
 echo "::endgroup::"
