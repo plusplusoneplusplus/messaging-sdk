@@ -3,6 +3,7 @@ name = "teams"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/teams-sdk"
 publish = false
 description = "Account-pinned, bounded Microsoft Teams client"
 
@@ -23,7 +24,7 @@ cli = ["dep:clap", "tokio/signal"]
 [dependencies]
 clap = { version = "4", optional = true }
 async-trait = "0.1"
-auth = { path = "../auth", default-features = false }
+auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.1.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 httpdate = "1"
 html-escape = "0.2"
