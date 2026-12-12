@@ -13,10 +13,11 @@ pub struct ConnectorOptions {
 }
 
 impl ConnectorOptions {
-    pub fn new(session_dir: impl Into<PathBuf>) -> Self {
+    /// `device_name` is the name the paired phone shows for this linked device.
+    pub fn new(session_dir: impl Into<PathBuf>, device_name: impl Into<String>) -> Self {
         Self {
             session_dir: session_dir.into(),
-            device_name: "CoC".into(),
+            device_name: device_name.into(),
             receive_images: false,
             print_qr: true,
         }

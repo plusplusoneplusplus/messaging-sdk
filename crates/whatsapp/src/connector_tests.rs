@@ -16,7 +16,7 @@ impl ConnectorObserver for Observer {
 
 fn fixture(receive_images: bool) -> (Run, Arc<Observer>) {
     let observer = Arc::new(Observer::default());
-    let mut options = ConnectorOptions::new("unused");
+    let mut options = ConnectorOptions::new("unused", "Test device");
     options.receive_images = receive_images;
     options.print_qr = false;
     (Run::new(&options, observer.clone()), observer)
@@ -151,8 +151,10 @@ fn mirror_key_ignores_device_suffix_and_keeps_account_identity() {
 async fn shared_contract_preserves_paired_identity_and_stop_revokes_old_run() {
     use messaging_connector::MessagingConnector;
     let dir = tempfile::tempdir().unwrap();
-    let connector =
-        WhatsAppConnector::new(ConnectorOptions::new(dir.path()), Arc::new(Observer::default()));
+    let connector = WhatsAppConnector::new(
+        ConnectorOptions::new(dir.path(), "Test device"),
+        Arc::new(Observer::default()),
+    );
     let shared: &dyn MessagingConnector = &connector;
     assert_eq!(shared.mirror_account_key(), None);
     let old_run = connector.run();
@@ -197,8 +199,10 @@ async fn write_deadline_does_not_replay_and_cancellation_revokes_results() {
 #[tokio::test]
 async fn fresh_connector_rejects_operations_and_stop_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
-    let connector =
-        WhatsAppConnector::new(ConnectorOptions::new(dir.path()), Arc::new(Observer::default()));
+    let connector = WhatsAppConnector::new(
+        ConnectorOptions::new(dir.path(), "Test device"),
+        Arc::new(Observer::default()),
+    );
     assert_eq!(connector.get_status(), "disconnected");
     assert!(connector.get_mirror_account_key().is_none());
     assert_eq!(
@@ -206,7 +210,7 @@ async fn fresh_connector_rejects_operations_and_stop_is_idempotent() {
         Err(WhatsAppError::Disconnected)
     );
     assert_eq!(connector.list_groups().await, Err(WhatsAppError::Disconnected));
-    assert_eq!(connector.create_group("CoC").await, Err(WhatsAppError::Disconnected));
+    assert_eq!(connector.create_group("Test group").await, Err(WhatsAppError::Disconnected));
     connector.stop().await;
     connector.stop().await;
     assert!(!connector.is_connected());
@@ -216,7 +220,7 @@ async fn fresh_connector_rejects_operations_and_stop_is_idempotent() {
 #[tokio::test]
 async fn sqlite_auth_initializes_and_reopens_without_connecting() {
     let dir = tempfile::tempdir().unwrap();
-    let mut options = ConnectorOptions::new(dir.path().join("auth"));
+    let mut options = ConnectorOptions::new(dir.path().join("auth"), "Test device");
     options.print_qr = false;
     let connector = WhatsAppConnector::new(options, Arc::new(Observer::default()));
     // build() does not start the SDK network loop; no account login occurs.

@@ -277,7 +277,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let connector: Arc<dyn MessagingConnector> =
             Arc::new(WhatsAppConnector::with_messaging_observer(
-                ConnectorOptions::new(dir.path().join("auth")),
+                ConnectorOptions::new(dir.path().join("auth"), "Test device"),
                 Arc::new(Capture::default()),
             ));
         assert_eq!(connector.provider(), "whatsapp");

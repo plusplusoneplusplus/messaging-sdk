@@ -1,5 +1,5 @@
 //! Standalone WhatsApp connector. Authentication uses a private SQLite store;
-//! Baileys JSON auth directories are not imported. No Node or CoC runtime required.
+//! Baileys JSON auth directories are not imported. No Node runtime required.
 
 mod connector;
 mod media;

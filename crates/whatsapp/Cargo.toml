@@ -3,13 +3,15 @@ name = "whatsapp"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/whatsapp-sdk"
 publish = false
 description = "Standalone WhatsApp connector backed by whatsapp-rust"
 
 [dependencies]
 messaging-connector = { path = "../messaging-connector" }
 whatsapp-rust = { version = "=0.7.0", default-features = false, features = ["tokio-transport", "tokio-runtime", "ureq-client", "tokio-native"] }
-# Share the workspace's bundled SQLite instead of linking a second SQLite ABI.
+# Bundle SQLite so whatsapp-rust's storage does not depend on a system library.
+# Consumers that also link rusqlite must stay on a matching libsqlite3-sys.
 whatsapp-rust-sqlite-storage = { version = "=0.7.0", default-features = false }
 libsqlite3-sys = { version = "0.39", features = ["bundled"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }

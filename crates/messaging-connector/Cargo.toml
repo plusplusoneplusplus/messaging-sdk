@@ -3,8 +3,9 @@ name = "messaging-connector"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/whatsapp-sdk"
 publish = false
-description = "Provider-neutral messaging contracts without Node or CoC dependencies"
+description = "Provider-neutral messaging contracts without Node or application dependencies"
 
 [features]
 napi = ["dep:napi", "dep:napi-derive"]
