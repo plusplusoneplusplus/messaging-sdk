@@ -9,7 +9,7 @@ Rust crates for messaging networks, one Cargo workspace. Teams and WhatsApp toda
 | [`whatsapp`](crates/whatsapp) | WhatsApp connector over [whatsapp-rust](https://crates.io/crates/whatsapp-rust): QR pairing, reconnect, text and media send, lazy inbound image download |
 | [`messaging-connector`](crates/messaging-connector) | Provider-neutral messaging contracts (`MessagingConnector`, inbound/outbound types). The `napi` feature derives N-API DTOs |
 
-Each network crate has a `client` feature with its `MessagingClient` adapter: `teams::TeamsMessagingClient` (Graph, MCP or IC3 reads; Trouter change hints) and `whatsapp::WhatsAppClient` (live messages, groups, send, media, reactions). A UI written against `MessagingClient` works with both.
+Each network crate has a `client` feature with its `MessagingClient` adapter: `teams::TeamsMessagingClient` (Graph, MCP or IC3 reads; on IC3 also chat writes, read position and live messages from Trouter, otherwise change hints) and `whatsapp::WhatsAppClient` (live messages, groups and members, send, media, reactions, edit, delete, read receipts, typing). A UI written against `MessagingClient` works with both.
 
 No Node runtime required. Not yet on crates.io. Depend on a crate by git tag:
 

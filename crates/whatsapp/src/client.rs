@@ -4,8 +4,8 @@
 
 use crate::messaging::{failure, normalized};
 use crate::{
-    ConnectorObserver, ConnectorOptions, ConnectorStatus, InboundImage, InboundWAMessage,
-    WhatsAppConnector, WhatsAppError, WhatsAppOutboundMedia,
+    ConnectorObserver, ConnectorOptions, ConnectorStatus, ConnectorUpdate, InboundImage,
+    InboundWAMessage, WhatsAppConnector, WhatsAppError, WhatsAppOutboundMedia,
 };
 use messaging_connector::{Mention as WireMention, SendOptions};
 use messaging_core::{
@@ -54,6 +54,11 @@ impl ConnectorObserver for Forwarder {
     async fn on_message(&self, message: InboundWAMessage) {
         self.0.send(Event::MessageAdded(Box::new(to_message(message))));
     }
+    async fn on_update(&self, update: ConnectorUpdate) {
+        if let Some(event) = update_event(update) {
+            self.0.send(event);
+        }
+    }
     fn on_qr(&self, qr: &str) {
         self.0.send(Event::Pairing { kind: "qr".into(), code: qr.into() });
     }
@@ -97,6 +102,31 @@ pub(crate) fn to_message(message: InboundWAMessage) -> Message {
     out
 }
 
+pub(crate) fn update_event(update: ConnectorUpdate) -> Option<Event> {
+    Some(match update {
+        ConnectorUpdate::Edited { chat_jid, message_id, sender_jid, text } => {
+            let mut message = Message::new(message_id, chat_jid);
+            message.author = Some(Author::User(UserId::new(sender_jid)));
+            message.body = Body::text(text);
+            message.edited_at = Some(whatsapp_rust::chrono::Utc::now());
+            Event::MessageEdited(Box::new(message))
+        }
+        ConnectorUpdate::Revoked { chat_jid, message_id } => Event::MessageDeleted {
+            conversation: ConversationId::new(chat_jid),
+            message: MessageId::new(message_id),
+        },
+        ConnectorUpdate::Read { chat_jid, reader_jid, message_ids } => Event::Read {
+            conversation: ConversationId::new(chat_jid),
+            user: UserId::new(reader_jid),
+            up_to: MessageId::new(message_ids.into_iter().last()?),
+        },
+        ConnectorUpdate::Typing { chat_jid, user_jid } => Event::Typing {
+            conversation: ConversationId::new(chat_jid),
+            user: UserId::new(user_jid),
+        },
+    })
+}
+
 fn invalid() -> MessagingError {
     MessagingError::new(ErrorCode::Invalid)
 }
@@ -121,7 +151,12 @@ impl MessagingClient for WhatsAppClient {
             attachments_send: true,
             attachments_receive: true,
             react: true,
+            edit: true,
+            delete: true,
+            mark_read: true,
+            typing: true,
             create_group: true,
+            manage_members: true,
             live_messages: true,
             ..Capabilities::default()
         }
@@ -199,17 +234,84 @@ impl MessagingClient for WhatsAppClient {
             .map_err(|e| failure(e, true))
     }
 
-    /// Creates an empty group; adding members is not supported yet.
-    async fn create_group(&self, title: &str, members: &[UserId]) -> Result<ConversationId> {
-        if !members.is_empty() {
+    /// Text only; this account's own messages.
+    async fn edit(
+        &self,
+        conversation: &ConversationId,
+        message: &MessageId,
+        draft: Draft,
+    ) -> Result<()> {
+        if draft.html
+            || !draft.attachments.is_empty()
+            || !draft.mentions.is_empty()
+            || draft.reply_to.is_some()
+        {
             return Err(MessagingError::new(ErrorCode::Unsupported));
         }
         self.connector
-            .create_group(title)
+            .edit(conversation.as_str(), message.as_str(), &draft.text)
+            .await
+            .map_err(|e| failure(e, true))
+    }
+
+    /// Deletes for everyone; this account's own messages.
+    async fn delete(&self, conversation: &ConversationId, message: &MessageId) -> Result<()> {
+        self.connector
+            .revoke(conversation.as_str(), message.as_str())
+            .await
+            .map_err(|e| failure(e, true))
+    }
+
+    /// Sends a read receipt for `up_to`. In groups, only for messages this
+    /// client received since it started (`Invalid` otherwise).
+    async fn mark_read(&self, conversation: &ConversationId, up_to: &MessageId) -> Result<()> {
+        self.connector
+            .mark_read(conversation.as_str(), up_to.as_str())
+            .await
+            .map_err(|e| failure(e, true))
+    }
+
+    async fn set_typing(&self, conversation: &ConversationId) -> Result<()> {
+        self.connector.typing(conversation.as_str()).await.map_err(|e| failure(e, true))
+    }
+
+    /// Members are JIDs. WhatsApp may leave out people whose privacy
+    /// settings refuse being added; read the participants to check.
+    async fn create_group(&self, title: &str, members: &[UserId]) -> Result<ConversationId> {
+        self.connector
+            .create_group_with(title, &jids(members))
             .await
             .map(ConversationId::new)
             .map_err(|e: WhatsAppError| failure(e, true))
     }
+
+    async fn add_members(
+        &self,
+        conversation: &ConversationId,
+        members: &[UserId],
+    ) -> Result<Vec<UserId>> {
+        self.connector
+            .add_members(conversation.as_str(), &jids(members))
+            .await
+            .map(|refused| refused.into_iter().map(UserId::new).collect())
+            .map_err(|e| failure(e, true))
+    }
+
+    async fn remove_members(
+        &self,
+        conversation: &ConversationId,
+        members: &[UserId],
+    ) -> Result<Vec<UserId>> {
+        self.connector
+            .remove_members(conversation.as_str(), &jids(members))
+            .await
+            .map(|refused| refused.into_iter().map(UserId::new).collect())
+            .map_err(|e| failure(e, true))
+    }
+}
+
+fn jids(members: &[UserId]) -> Vec<String> {
+    members.iter().map(|m| m.as_str().to_owned()).collect()
 }
 
 #[cfg(test)]
@@ -228,6 +330,48 @@ mod tests {
             sender_name: Some("Ana".into()),
             images: vec![],
         }
+    }
+
+    #[test]
+    fn updates_map_to_shared_events() {
+        let edited = update_event(ConnectorUpdate::Edited {
+            chat_jid: "123@g.us".into(),
+            message_id: "M1".into(),
+            sender_jid: "555@s.whatsapp.net".into(),
+            text: "fixed".into(),
+        });
+        match edited {
+            Some(Event::MessageEdited(message)) => {
+                assert_eq!(message.id.as_str(), "M1");
+                assert_eq!(message.conversation.as_str(), "123@g.us");
+                assert_eq!(message.body.text, "fixed");
+                assert!(message.edited_at.is_some());
+                assert_eq!(message.author, Some(Author::User("555@s.whatsapp.net".into())));
+            }
+            _ => panic!("expected an edit"),
+        }
+        assert!(matches!(
+            update_event(ConnectorUpdate::Revoked { chat_jid: "c".into(), message_id: "M2".into() }),
+            Some(Event::MessageDeleted { message, .. }) if message.as_str() == "M2"
+        ));
+        assert!(matches!(
+            update_event(ConnectorUpdate::Read {
+                chat_jid: "c".into(),
+                reader_jid: "r".into(),
+                message_ids: vec!["M1".into(), "M3".into()],
+            }),
+            Some(Event::Read { up_to, .. }) if up_to.as_str() == "M3"
+        ));
+        assert!(update_event(ConnectorUpdate::Read {
+            chat_jid: "c".into(),
+            reader_jid: "r".into(),
+            message_ids: vec![],
+        })
+        .is_none());
+        assert!(matches!(
+            update_event(ConnectorUpdate::Typing { chat_jid: "c".into(), user_jid: "u".into() }),
+            Some(Event::Typing { user, .. }) if user.as_str() == "u"
+        ));
     }
 
     #[test]
@@ -259,10 +403,35 @@ mod tests {
             client.send(&"123@g.us".into(), html).await.unwrap_err().code,
             ErrorCode::Unsupported
         );
+        // Members must be JIDs; checked before connecting.
         assert_eq!(
             client.create_group("g", &["a".into()]).await.unwrap_err().code,
-            ErrorCode::Unsupported
+            ErrorCode::Invalid
         );
+        let caps = client.capabilities();
+        assert!(caps.edit && caps.delete && caps.mark_read && caps.typing && caps.manage_members);
+        let chat: ConversationId = "123@g.us".into();
+        let id: MessageId = "M1".into();
+        let html = Draft { html: true, ..Draft::text("<b>hi</b>") };
+        assert_eq!(client.edit(&chat, &id, html).await.unwrap_err().code, ErrorCode::Unsupported);
+        for error in [
+            client.edit(&chat, &id, Draft::text("fixed")).await.unwrap_err(),
+            client.delete(&chat, &id).await.unwrap_err(),
+            client.mark_read(&chat, &id).await.unwrap_err(),
+            client.set_typing(&chat).await.unwrap_err(),
+            client.add_members(&chat, &["555@s.whatsapp.net".into()]).await.unwrap_err(),
+        ] {
+            assert_eq!(error.code, ErrorCode::Disconnected);
+            assert_eq!(error.delivery, messaging_core::Delivery::NotAttempted);
+        }
+        assert_eq!(client.delete(&chat, &"".into()).await.unwrap_err().code, ErrorCode::Invalid);
+        // Members change only in groups, and needs at least one member.
+        let direct: ConversationId = "555@s.whatsapp.net".into();
+        assert_eq!(
+            client.add_members(&direct, &["1@s.whatsapp.net".into()]).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        assert_eq!(client.remove_members(&chat, &[]).await.unwrap_err().code, ErrorCode::Invalid);
         assert!(client.messages(&"123@g.us".into(), None).await.is_err());
         assert_eq!(client.account().provider, "whatsapp");
     }
