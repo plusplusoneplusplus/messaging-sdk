@@ -14,10 +14,10 @@ function session(provider: TeamsIc3CredentialProvider = { getCredential: async (
 afterEach(() => { sessions.splice(0).forEach(value => value.dispose()); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('built IC3 session and credential provider', () => {
-    it('exposes one native session with request and watch methods but no operation or write handles', () => {
+    it('exposes one native session with request, watch and store sync methods but no operation or write handles', () => {
         const addon = loadNativeTeams();
         expect(Object.getOwnPropertyNames(addon.NativeTeamsIc3Session.prototype).sort())
-            .toEqual(['cancel', 'chatViewed', 'connect', 'constructor', 'dispose', 'request', 'setChatMuted', 'setNotifyPolicy', 'unwatch', 'watch']);
+            .toEqual(['attachStore', 'backfill', 'cancel', 'chatViewed', 'connect', 'constructor', 'discardSend', 'dispose', 'flushOutbox', 'queueSend', 'request', 'retrySend', 'setChatMuted', 'setNotifyPolicy', 'syncOnce', 'unwatch', 'watch']);
     });
     it('does not acquire credentials at construction and pins the provider account at connect', async () => {
         const getCredential = vi.fn(async () => credential());

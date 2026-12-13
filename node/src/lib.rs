@@ -12,6 +12,7 @@
 #![cfg_attr(test, allow(dead_code))]
 
 mod messaging;
+mod store;
 mod teams;
 
 /// Referenced by a host addon that links this crate as an rlib, so the linker

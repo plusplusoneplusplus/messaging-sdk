@@ -1,5 +1,6 @@
 import { loadNativeAddon, NativeAddonLoadError, REBUILD_HINT } from './loader';
 import type * as Bindings from './native-bindings';
+import type { MessageStore, StoreAccount, StoredOutboxItem } from './store';
 
 export type TeamsIc3Account = Readonly<Bindings.TeamsIc3Account>;
 export type TeamsIc3Credential = Bindings.TeamsIc3Credential;
@@ -41,6 +42,9 @@ export type TeamsIc3NotifyPolicy = {
     doNotDisturb?: boolean;
 };
 export type TeamsIc3WatchOptions = { notify?: TeamsIc3NotifyPolicy };
+export type TeamsIc3SyncOptions = Bindings.TeamsIc3SyncOptions;
+export type TeamsIc3SyncReport = Readonly<Bindings.TeamsIc3SyncReport>;
+export type TeamsIc3FlushReport = Readonly<Bindings.TeamsIc3FlushReport>;
 export type TeamsIc3Page<T> = Readonly<{ items: readonly T[]; next?: TeamsIc3Cursor; rawCount: number }>;
 
 export type NativeTeamsDelivery = 'NotAttempted' | 'Rejected' | 'Unknown';
@@ -220,6 +224,54 @@ export class TeamsIc3Session {
     /** The user opened a chat in the app: clears its notifications. */
     chatViewed(chatId: string): void {
         try { this.native.chatViewed(chatId); } catch (error) { decodeNativeTeamsError(error); }
+    }
+
+    /**
+     * Keep `store` in step with this account: `watch` events are applied to
+     * it and the methods below fill it. Call after `connect`; start `watch`
+     * first, then `syncOnce`.
+     */
+    attachStore(store: MessageStore, options: TeamsIc3SyncOptions = {}): StoreAccount {
+        try { return this.native.attachStore(store.native, options); } catch (error) { return decodeNativeTeamsError(error); }
+    }
+
+    /** Refresh the chat list and the history of chats that changed. */
+    syncOnce(options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<TeamsIc3SyncReport> {
+        return this.run(id => this.native.syncOnce(id), { timeoutMs: 300_000, ...options });
+    }
+
+    /** Read older history of one stored conversation; resolves to the messages read. */
+    backfill(conversationId: string, pages = 2, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<number> {
+        return this.run(id => this.native.backfill(id, conversationId, pages), { timeoutMs: 300_000, ...options });
+    }
+
+    /** Queue a text message; it is stored before any network call. */
+    async queueSend(conversationId: string, text: string): Promise<StoredOutboxItem> {
+        try { return await this.native.queueSend(conversationId, text); } catch (error) { return decodeNativeTeamsError(error); }
+    }
+
+    /**
+     * Send what is queued, oldest first. Not cancellable once started, so an
+     * interrupted send cannot be left half done.
+     */
+    async flushOutbox(): Promise<TeamsIc3FlushReport> {
+        if (this.lifetime.signal.aborted) throw new NativeTeamsError('Closed');
+        if (this.nextId >= 0xffff_ffff) throw new NativeTeamsError('Limit');
+        const id = ++this.nextId;
+        const pending = { signal: this.lifetime.signal, credentialReady: false };
+        this.pending.set(id, pending);
+        try { return await this.native.flushOutbox(id); } catch (error) { return decodeNativeTeamsError(error); }
+        finally { this.pending.delete(id); }
+    }
+
+    /** The user chose to send a failed or unknown item again. */
+    async retrySend(localId: string): Promise<void> {
+        try { await this.native.retrySend(localId); } catch (error) { decodeNativeTeamsError(error); }
+    }
+
+    /** The user dropped a queued item. */
+    async discardSend(localId: string): Promise<void> {
+        try { await this.native.discardSend(localId); } catch (error) { decodeNativeTeamsError(error); }
     }
 
     dispose(): void { this.lifetime.abort(); this.native.dispose(); }

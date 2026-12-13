@@ -43,6 +43,7 @@ fn watch(notify: Option<TeamsIc3NotifyPolicy>) -> (Watch, Events) {
             stop: CancellationToken::new(),
             sink: Box::new(move |event| sink.lock().unwrap().push(event)),
             notifier,
+            engine: Default::default(),
         },
         events,
     )

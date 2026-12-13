@@ -82,6 +82,25 @@ export interface MessagingWhatsAppMetadata {
   senderJid: string
 }
 
+/**
+ * A SQLite message store in one directory. Clones of the native handle
+ * share one connection.
+ */
+export declare class NativeMessageStore {
+  constructor(options: MessageStoreOptions)
+  /** Most recent activity first. */
+  conversations(account: StoreAccount, max: number): Promise<Array<StoredConversation>>
+  messages(account: StoreAccount, conversationId: string, query: StoredMessagesQuery): Promise<Array<StoredMessage>>
+  /** Case-insensitive full-text search, newest first. */
+  search(account: StoreAccount, text: string, conversationId: string | undefined | null, max: number): Promise<Array<StoredSearchHit>>
+  outbox(account: StoreAccount): Promise<Array<StoredOutboxItem>>
+  /** Remove everything stored for the account (sign-out). */
+  wipe(account: StoreAccount): Promise<undefined>
+  /** Apply the retention limits now. Returns how many messages were removed. */
+  enforceRetention(): number
+  sizeBytes(): number
+}
+
 /** A provider-neutral session. The constructor currently selects WhatsApp. */
 export declare class NativeMessagingConnector {
   constructor(options: NativeWhatsAppConnectorOptions, callback: (arg: NativeMessagingEvent) => Promise<undefined>)
@@ -131,7 +150,33 @@ export declare class NativeTeamsIc3Session {
   setChatMuted(chatId: string, muted: boolean): void
   /** The user opened a chat in this app: clear its notifications. */
   chatViewed(chatId: string): void
+  /**
+   * Keep `store` in step with this account: live events from `watch` are
+   * applied to it, and the sync methods below fill it. Needs `connect`.
+   */
+  attachStore(store: NativeMessageStore, options?: TeamsIc3SyncOptions | undefined | null): StoreAccount
+  /** Refresh the chat list and the history of chats that changed. */
+  syncOnce(requestId: number): Promise<TeamsIc3SyncReport>
+  /** Read older history of one stored conversation, up to `pages` pages. */
+  backfill(requestId: number, conversationId: string, pages: number): Promise<number>
+  /** Queue a text message for `flushOutbox`; stored before any network call. */
+  queueSend(conversationId: string, text: string): Promise<StoredOutboxItem>
+  /** Send what is queued, oldest first. Not cancellable once started. */
+  flushOutbox(requestId: number): Promise<TeamsIc3FlushReport>
+  /** The user chose to send a failed or unknown item again. */
+  retrySend(localId: string): Promise<undefined>
+  /** The user dropped a queued item. */
+  discardSend(localId: string): Promise<undefined>
   cancel(requestId: number): void
+}
+
+export interface MessageStoreOptions {
+  /** Directory the store owns; created if missing. */
+  directory: string
+  /** Default 90. */
+  maxAgeDays?: number
+  /** Default 1 GiB. */
+  maxBytes?: number
 }
 
 export interface MessagingOutboundMedia {
@@ -167,6 +212,90 @@ export interface NativeWhatsAppConnectorOptions {
   deviceName?: string
   receiveImages?: boolean
   printQr?: boolean
+}
+
+export interface StoreAccount {
+  provider: string
+  userId: string
+}
+
+export interface StoredAttachment {
+  /** image, video, audio, file, sticker or link. */
+  kind: string
+  name?: string
+  mimeType?: string
+  size?: number
+  /** HTTPS link to open the item; untrusted provider text. */
+  link?: string
+}
+
+export interface StoredConversation {
+  id: string
+  /** direct, group, meeting, channel, thread or self. */
+  kind: string
+  title?: string
+  unread?: boolean
+  unreadCount?: number
+  readUpTo?: string
+  lastActivityMs?: number
+  lastMessage?: StoredMessage
+  muted?: boolean
+  pinned?: boolean
+}
+
+/** One stored message. Text and HTML are untrusted provider content. */
+export interface StoredMessage {
+  id: string
+  conversationId: string
+  authorId?: string
+  authorName?: string
+  fromSelf: boolean
+  sentAtMs: number
+  editedAtMs?: number
+  deleted: boolean
+  text: string
+  html?: string
+  replyTo?: string
+  attachments: Array<StoredAttachment>
+  reactions?: Array<StoredReaction>
+}
+
+/** Which messages to read: the newest, or next to a position. Newest first. */
+export interface StoredMessagesQuery {
+  limit: number
+  beforeMs?: number
+  beforeId?: string
+  afterMs?: number
+  afterId?: string
+}
+
+export interface StoredOutboxItem {
+  localId: string
+  conversationId: string
+  text: string
+  createdAtMs: number
+  attempts: number
+  /**
+   * pending, sending, sent, failed or unknown. failed and unknown wait for
+   * the user (retry or discard).
+   */
+  state: string
+  sentMessageId?: string
+  errorCode?: string
+}
+
+export interface StoredReaction {
+  key: string
+  userIds: Array<string>
+}
+
+export interface StoredSearchHit {
+  conversationId: string
+  messageId: string
+  sentAtMs: number
+  snippet: string
+  /** `[start, end)` character offsets in `snippet`. */
+  highlights: Array<Array<number>>
 }
 
 export interface TeamsIc3Account {
@@ -225,6 +354,12 @@ export interface TeamsIc3CredentialRequest {
   requestId: number
   purpose: string
   forceRefresh: boolean
+}
+
+export interface TeamsIc3FlushReport {
+  sent: number
+  waiting: number
+  needsUser: number
 }
 
 export interface TeamsIc3HistoryPage {
@@ -321,6 +456,20 @@ export type TeamsIc3Result =
 export interface TeamsIc3SessionOptions {
   region: string
   timeoutMs?: number
+}
+
+export interface TeamsIc3SyncOptions {
+  /** Chat list pages per sync (default 10). */
+  conversationPages?: number
+  /** History pages per changed chat per sync (default 2). */
+  historyPages?: number
+}
+
+export interface TeamsIc3SyncReport {
+  conversations: number
+  messages: number
+  /** Chats still waiting for a history sync. */
+  pending: number
 }
 
 export interface TeamsIc3WatchOptions {

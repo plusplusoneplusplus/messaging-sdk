@@ -128,6 +128,8 @@ pub(super) struct Watch {
     stop: CancellationToken,
     sink: Sink,
     notifier: Option<Mutex<Notifier>>,
+    /// The session's attached store, if any: every event is applied to it.
+    engine: super::sync::EngineSlot,
 }
 
 impl Watch {
@@ -201,7 +203,7 @@ impl Watch {
         self.with_notifier(|n| n.set_policy(policy)).is_some()
     }
 
-    fn hint(&self, hint: ChangeHint, me: &str) {
+    fn hint(&self, hint: ChangeHint, me: &str) -> messaging_core::Event {
         let core = hint_event(hint.clone(), me);
         let event = match hint {
             ChangeHint::Message(live) => {
@@ -253,6 +255,7 @@ impl Watch {
         if let Some(outputs) = self.with_notifier(|n| n.handle(&core)) {
             self.outputs(outputs);
         }
+        core
     }
 }
 
@@ -297,7 +300,12 @@ pub(super) fn start(
     let sink: Sink = Box::new(move |event| {
         callback.call(event, ThreadsafeFunctionCallMode::NonBlocking);
     });
-    let watch = Arc::new(Watch { stop: lifetime.cancellation.child_token(), sink, notifier });
+    let watch = Arc::new(Watch {
+        stop: lifetime.cancellation.child_token(),
+        sink,
+        notifier,
+        engine: lifetime.engine.clone(),
+    });
     {
         let mut current = lifetime.watch.lock().unwrap_or_else(|e| e.into_inner());
         if current.as_ref().is_some_and(|w| !w.stop.is_cancelled()) {
@@ -329,7 +337,14 @@ async fn run(session: &Session, watch: &Watch, me: &str) -> String {
             biased;
             _ = watch.stop.cancelled() => break "unwatched".to_owned(),
             hint = hints.next() => match hint {
-                Some(hint) => watch.hint(hint, me),
+                Some(hint) => {
+                    let core = watch.hint(hint, me);
+                    // In order, before the next event; a store failure only
+                    // costs a later reconcile, never the stream.
+                    if let Some(engine) = super::sync::current(&watch.engine) {
+                        let _ = engine.apply_event(&core).await;
+                    }
+                }
                 None => break "closed".to_owned(),
             },
         }
