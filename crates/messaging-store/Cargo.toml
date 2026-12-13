@@ -1,0 +1,16 @@
+[package]
+name = "messaging-store"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
+publish = false
+description = "Local message store for messaging-core clients: one storage trait, platform hosts, shared conformance tests"
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+messaging-core = { path = "../messaging-core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
