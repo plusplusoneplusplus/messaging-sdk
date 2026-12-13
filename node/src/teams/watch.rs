@@ -320,6 +320,8 @@ async fn run(session: &Session, watch: &Watch, me: &str) -> String {
         NotificationOptions { content: true },
     ) {
         Ok(hints) => hints,
+        // Disposed before the stream started: the same end as a later dispose.
+        Err(_) if session.is_closed() => return "closed".to_owned(),
         Err(failure) => return format!("{:?}", failure.code),
     };
     let reason = loop {
