@@ -7,10 +7,23 @@ repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
 publish = false
 description = "Local message store for messaging-core clients: one storage trait, platform hosts, shared conformance tests"
 
+[features]
+default = ["sqlite"]
+# SQLite backend (bundled SQLite with FTS5), for every platform.
+sqlite = ["dep:rusqlite", "dep:serde", "dep:serde_json", "chrono/serde"]
+# Encrypt the SQLite file with SQLCipher and the host's key. Builds OpenSSL.
+sqlcipher = ["sqlite", "rusqlite/bundled-sqlcipher-vendored-openssl"]
+
 [dependencies]
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 messaging-core = { path = "../messaging-core" }
+# Must share libsqlite3-sys with the whatsapp crate (0.39): rusqlite 0.41.
+rusqlite = { version = "0.41", features = ["bundled"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
+rusqlite = "0.41"
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
