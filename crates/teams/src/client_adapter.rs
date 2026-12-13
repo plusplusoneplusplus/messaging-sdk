@@ -6,6 +6,7 @@
 //! Trouter change hints: the UI re-reads a conversation on
 //! `ConversationChanged` and everything on `Reconcile`.
 
+use crate::ic3::ReactionKey;
 use crate::notifications::{ChangeHint, ReconcileReason as TeamsReconcile};
 use crate::{
     Author as TeamsAuthor, Backend, ChannelId, Chat, ChatId, ChatKind, Conversation as Target,
@@ -45,6 +46,17 @@ impl TeamsMessagingClient {
     /// The underlying session, for Teams-only operations (teams, channels).
     pub fn session(&self) -> &Session {
         &self.session
+    }
+    /// A client reading through IC3 is the user's own client: it writes to
+    /// chats directly through IC3 (send, edit, delete, any reaction, typing).
+    fn ic3_writes(&self) -> bool {
+        self.backend == Backend::Ic3 && self.session.enabled(Backend::Ic3).is_ok()
+    }
+    fn ic3_chat(&self, id: &ConversationId) -> Result<ChatId> {
+        match decode(id)? {
+            Target::Chat(chat) if self.ic3_writes() => Ok(chat),
+            _ => Err(MessagingError::new(ErrorCode::Unsupported)),
+        }
     }
     fn reference(&self, id: &ConversationId) -> Result<ConversationRef> {
         let target = decode(id)?;
@@ -263,15 +275,20 @@ impl MessagingClient for TeamsMessagingClient {
     fn capabilities(&self) -> Capabilities {
         use crate::capabilities::Operation;
         let open = !self.session.is_closed();
+        let ic3 = open && self.ic3_writes();
         Capabilities {
             conversations: open,
             participants: open,
             history: open,
             send: self.session.supports(Operation::ChatSend)
-                || self.session.supports(Operation::ChannelSend),
+                || self.session.supports(Operation::ChannelSend)
+                || ic3,
             html: true,
             reply: self.session.supports(Operation::ChannelReply),
-            react: self.session.supports(Operation::ChannelLike),
+            react: self.session.supports(Operation::ChannelLike) || ic3,
+            edit: ic3,
+            delete: ic3,
+            typing: ic3,
             mark_read: open && self.session.enabled(Backend::Ic3).is_ok(),
             change_hints: open,
             ..Capabilities::default()
@@ -409,6 +426,12 @@ impl MessagingClient for TeamsMessagingClient {
                     .map_err(map_error)?;
                 self.session.reply(&parent, body, &ctx()).await
             }
+            None if self.ic3_writes() && matches!(target, Target::Chat(_)) => {
+                let Target::Chat(chat) = target else {
+                    unreachable!("matched above")
+                };
+                self.session.ic3_send_to_chat(&chat, body, &ctx()).await
+            }
             None => {
                 let destination = match target {
                     Target::Chat(chat) => Destination::Chat(chat),
@@ -434,14 +457,29 @@ impl MessagingClient for TeamsMessagingClient {
             .map_err(map_error)
     }
 
-    /// Only `"like"` on channel posts and replies.
+    /// IC3 clients: any reaction key on chat messages. Channels: only
+    /// `"like"`. `None` is unsupported: Teams keeps several reactions per
+    /// person, so use [`MessagingClient::remove_reaction`].
     async fn react(
         &self,
         conversation: &ConversationId,
         message: &MessageId,
         key: Option<&str>,
     ) -> Result<()> {
-        if key != Some("like") {
+        let Some(key) = key else {
+            return Err(MessagingError::new(ErrorCode::Unsupported));
+        };
+        if let Target::Chat(_) = decode(conversation)? {
+            let chat = self.ic3_chat(conversation)?;
+            let reaction = ReactionKey::new(key).map_err(|_| invalid())?;
+            let id = TeamsMessageId::new(message.as_str()).map_err(|_| invalid())?;
+            return self
+                .session
+                .ic3_set_reaction(&chat, &id, &reaction, &ctx())
+                .await
+                .map_err(map_error);
+        }
+        if key != "like" {
             return Err(MessagingError::new(ErrorCode::Unsupported));
         }
         let reference = self.reference(conversation)?;
@@ -451,6 +489,60 @@ impl MessagingClient for TeamsMessagingClient {
             .message_ref(&reference, id)
             .map_err(map_error)?;
         self.session.like(&message, &ctx()).await.map_err(map_error)
+    }
+
+    /// IC3 clients, chats only.
+    async fn remove_reaction(
+        &self,
+        conversation: &ConversationId,
+        message: &MessageId,
+        key: &str,
+    ) -> Result<()> {
+        let chat = self.ic3_chat(conversation)?;
+        let reaction = ReactionKey::new(key).map_err(|_| invalid())?;
+        let id = TeamsMessageId::new(message.as_str()).map_err(|_| invalid())?;
+        self.session
+            .ic3_remove_reaction(&chat, &id, &reaction, &ctx())
+            .await
+            .map_err(map_error)
+    }
+
+    /// IC3 clients, chats only; the account's own messages.
+    async fn edit(
+        &self,
+        conversation: &ConversationId,
+        message: &MessageId,
+        draft: Draft,
+    ) -> Result<()> {
+        let chat = self.ic3_chat(conversation)?;
+        if draft.reply_to.is_some() {
+            return Err(MessagingError::new(ErrorCode::Unsupported));
+        }
+        let body = body(&draft)?;
+        let id = TeamsMessageId::new(message.as_str()).map_err(|_| invalid())?;
+        self.session
+            .ic3_edit(&chat, &id, body, &ctx())
+            .await
+            .map_err(map_error)
+    }
+
+    /// IC3 clients, chats only; the account's own messages.
+    async fn delete(&self, conversation: &ConversationId, message: &MessageId) -> Result<()> {
+        let chat = self.ic3_chat(conversation)?;
+        let id = TeamsMessageId::new(message.as_str()).map_err(|_| invalid())?;
+        self.session
+            .ic3_delete(&chat, &id, &ctx())
+            .await
+            .map_err(map_error)
+    }
+
+    /// IC3 clients, chats only.
+    async fn set_typing(&self, conversation: &ConversationId) -> Result<()> {
+        let chat = self.ic3_chat(conversation)?;
+        self.session
+            .ic3_typing(&chat, &ctx())
+            .await
+            .map_err(map_error)
     }
 }
 

@@ -153,14 +153,7 @@ impl Ic3Client {
                 .as_str()
         );
         let now = Utc::now().to_rfc3339();
-        let content = if body.content_type == ContentType::Html {
-            body.content
-        } else {
-            html_escape::encode_safe(&body.content)
-                .replace("\r\n", "\n")
-                .replace('\r', "\n")
-                .replace('\n', "<br>")
-        };
+        let content = html_content(body);
         let mut payload = json!({
             "id":"-1", "type":"Message", "conversationid":chat.as_str(),
             "conversationLink":format!("blah/{}", chat.as_str()), "from":sender, "fromUserId":sender,
@@ -199,7 +192,140 @@ impl Ic3Client {
             message_id: MessageId::new(id).map_err(|_| protocol().delivery(Delivery::Unknown))?,
         })
     }
+}
 
+fn html_content(body: MessageBody) -> String {
+    if body.content_type == ContentType::Html {
+        body.content
+    } else {
+        html_escape::encode_safe(&body.content)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\n', "<br>")
+    }
+}
+
+fn check_message_id(message: &MessageId) -> Result<()> {
+    if message.as_str().len() > 20 || !message.as_str().bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::new(ErrorCode::InvalidTarget));
+    }
+    Ok(())
+}
+
+impl Ic3Client {
+    /// Replace the content of one of the account's own messages.
+    pub async fn edit_message(
+        &self,
+        conversation: &ChatId,
+        message: &MessageId,
+        body: MessageBody,
+        credential: &WriteCredential,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        body.validate()?;
+        if !body.mentions.is_empty() {
+            return Err(Error::new(ErrorCode::Unsupported));
+        }
+        check_message_id(message)?;
+        let url = self.url(&[
+            "conversations",
+            conversation.as_str(),
+            "messages",
+            message.as_str(),
+        ])?;
+        let payload = json!({
+            "id": message.as_str(), "conversationid": conversation.as_str(),
+            "content": html_content(body), "messagetype": "RichText/Html", "contenttype": "Text",
+            "properties": {"mentions": "[]"}
+        });
+        self.request(
+            credential,
+            Method::PUT,
+            url,
+            Some(payload),
+            HeaderMap::new(),
+            ctx,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Delete one of the account's own messages (Teams keeps a tombstone).
+    pub async fn delete_message(
+        &self,
+        conversation: &ChatId,
+        message: &MessageId,
+        credential: &WriteCredential,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        check_message_id(message)?;
+        let mut url = self.url(&[
+            "conversations",
+            conversation.as_str(),
+            "messages",
+            message.as_str(),
+        ])?;
+        url.query_pairs_mut().append_pair("behavior", "softDelete");
+        self.request(credential, Method::DELETE, url, None, HeaderMap::new(), ctx)
+            .await?;
+        Ok(())
+    }
+
+    /// Remove the account's reaction `reaction` from one message.
+    pub async fn remove_reaction(
+        &self,
+        conversation: &ChatId,
+        message: &MessageId,
+        reaction: &ReactionKey,
+        credential: &WriteCredential,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        check_message_id(message)?;
+        let mut url = self.url(&[
+            "conversations",
+            conversation.as_str(),
+            "messages",
+            message.as_str(),
+            "properties",
+        ])?;
+        url.query_pairs_mut().append_pair("name", "emotions");
+        self.request(
+            credential,
+            Method::DELETE,
+            url,
+            Some(json!({"emotions": {"key": reaction.as_str()}})),
+            HeaderMap::new(),
+            ctx,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Tell the chat the account is typing. Fire and forget: lasts a few seconds.
+    pub async fn send_typing(
+        &self,
+        conversation: &ChatId,
+        credential: &WriteCredential,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        if conversation.as_str() == SELF_CHAT_ID {
+            return Err(Error::new(ErrorCode::Unsupported));
+        }
+        let url = self.url(&["conversations", conversation.as_str(), "messages"])?;
+        self.request(
+            credential,
+            Method::POST,
+            url,
+            Some(json!({"content": "", "messagetype": "Control/Typing", "contenttype": "Application/Message"})),
+            HeaderMap::new(),
+            ctx,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+impl Ic3Client {
     /// Set the read position (IC3 "consumption horizon") of one chat to one
     /// message id. Idempotent: setting the same position again is harmless.
     pub async fn set_read_position(
@@ -209,9 +335,7 @@ impl Ic3Client {
         credential: &WriteCredential,
         ctx: &OperationContext,
     ) -> Result<()> {
-        if up_to.as_str().len() > 20 || !up_to.as_str().bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::new(ErrorCode::InvalidTarget));
-        }
+        check_message_id(up_to)?;
         let mut url = self.url(&["conversations", conversation.as_str(), "properties"])?;
         url.query_pairs_mut()
             .append_pair("name", "consumptionhorizon");

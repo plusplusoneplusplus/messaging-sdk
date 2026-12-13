@@ -82,6 +82,17 @@ pub trait MessagingClient: Send + Sync {
         unsupported()
     }
 
+    /// Remove the account's `key` reaction. The default calls `react(None)`,
+    /// right for networks with one reaction per person.
+    async fn remove_reaction(
+        &self,
+        conversation: &ConversationId,
+        message: &MessageId,
+        _key: &str,
+    ) -> Result<()> {
+        self.react(conversation, message, None).await
+    }
+
     async fn mark_read(&self, _conversation: &ConversationId, _up_to: &MessageId) -> Result<()> {
         unsupported()
     }
