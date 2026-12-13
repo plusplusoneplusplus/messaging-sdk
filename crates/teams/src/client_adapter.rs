@@ -7,7 +7,9 @@
 //! `ConversationChanged` and everything on `Reconcile`.
 
 use crate::ic3::ReactionKey;
-use crate::notifications::{ChangeHint, ReconcileReason as TeamsReconcile};
+use crate::notifications::{
+    ChangeHint, NotificationOptions, ReconcileReason as TeamsReconcile, WebSocketConnector,
+};
 use crate::{
     Author as TeamsAuthor, Backend, ChannelId, Chat, ChatId, ChatKind, Conversation as Target,
     ConversationRef, Cursor as TeamsCursor, Delivery as TeamsDelivery, Destination,
@@ -252,8 +254,29 @@ fn reconcile(reason: TeamsReconcile) -> ReconcileReason {
     }
 }
 
-pub(crate) fn hint_event(hint: ChangeHint) -> Event {
+pub(crate) fn hint_event(hint: ChangeHint, me: &str) -> Event {
     match hint {
+        ChangeHint::Message(live) => {
+            let live = *live;
+            let conversation = encode(&Target::Chat(live.conversation));
+            let message = Box::new(to_message(live.detail, &conversation, me));
+            if live.edited {
+                Event::MessageEdited(message)
+            } else {
+                Event::MessageAdded(message)
+            }
+        }
+        ChangeHint::Deleted {
+            conversation,
+            message,
+        } => Event::MessageDeleted {
+            conversation: encode(&Target::Chat(conversation)),
+            message: MessageId::new(message.as_str()),
+        },
+        ChangeHint::Typing { conversation, user } => Event::Typing {
+            conversation: encode(&Target::Chat(conversation)),
+            user: UserId::new(user.as_str()),
+        },
         ChangeHint::Changed { conversation, root } => Event::ConversationChanged {
             conversation: encode(&Target::Chat(conversation)),
             thread: root.map(|r| MessageId::new(r.as_str())),
@@ -291,26 +314,36 @@ impl MessagingClient for TeamsMessagingClient {
             typing: ic3,
             mark_read: open && self.session.enabled(Backend::Ic3).is_ok(),
             change_hints: open,
+            live_messages: open && self.backend == Backend::Ic3,
             ..Capabilities::default()
         }
     }
 
-    /// Trouter change hints. Needs a Tokio runtime and the IC3 audience; each
+    /// Trouter events: full chat messages, deletions and typing for an IC3
+    /// client, change hints otherwise. Needs a Tokio runtime and the IC3 audience; each
     /// call opens a new socket, closed when the stream is dropped.
     fn events(&self) -> Result<EventStream> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| MessagingError::new(ErrorCode::Configuration))?;
+        let options = NotificationOptions {
+            content: self.backend == Backend::Ic3,
+        };
         let mut hints = self
             .session
-            .notifications(self.event_capacity)
+            .notifications_with_options(
+                self.event_capacity,
+                std::sync::Arc::new(WebSocketConnector),
+                options,
+            )
             .map_err(map_error)?;
+        let me = self.session.account().user.as_str().to_owned();
         let (sender, stream) = EventStream::channel(self.event_capacity);
         runtime.spawn(async move {
             loop {
                 tokio::select! {
                     _ = sender.closed() => break,
                     hint = hints.next() => match hint {
-                        Some(hint) => sender.send(hint_event(hint)),
+                        Some(hint) => sender.send(hint_event(hint, &me)),
                         None => break,
                     },
                 }
@@ -556,7 +589,7 @@ mod tests {
             conversation: ChatId::new("19:a@thread.v2").unwrap(),
             root: Some(TeamsMessageId::new("5").unwrap()),
         };
-        match hint_event(hint) {
+        match hint_event(hint, "me") {
             Event::ConversationChanged {
                 conversation,
                 thread,
@@ -570,9 +603,39 @@ mod tests {
             _ => panic!("expected a change"),
         }
         assert!(matches!(
-            hint_event(ChangeHint::Reconcile(TeamsReconcile::Gap)),
+            hint_event(ChangeHint::Reconcile(TeamsReconcile::Gap), "me"),
             Event::Reconcile(ReconcileReason::Gap)
         ));
+        let chat = ChatId::new("19:a@thread.v2").unwrap();
+        match hint_event(
+            ChangeHint::Deleted {
+                conversation: chat.clone(),
+                message: TeamsMessageId::new("7").unwrap(),
+            },
+            "me",
+        ) {
+            Event::MessageDeleted {
+                conversation,
+                message,
+            } => {
+                assert_eq!(decode(&conversation).unwrap(), Target::Chat(chat.clone()));
+                assert_eq!(message.as_str(), "7");
+            }
+            _ => panic!("expected a deletion"),
+        }
+        match hint_event(
+            ChangeHint::Typing {
+                conversation: chat.clone(),
+                user: TeamsUserId::new("other").unwrap(),
+            },
+            "me",
+        ) {
+            Event::Typing { conversation, user } => {
+                assert_eq!(decode(&conversation).unwrap(), Target::Chat(chat));
+                assert_eq!(user.as_str(), "other");
+            }
+            _ => panic!("expected typing"),
+        }
     }
 
     #[test]

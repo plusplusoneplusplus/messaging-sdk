@@ -1,4 +1,5 @@
-//! Best-effort, content-free Trouter hints. Reconciliation is always caller-owned.
+//! Best-effort Trouter hints. Content-free unless the caller opts in with
+//! [`NotificationOptions::content`]. Reconciliation is always caller-owned.
 use crate::constants::ic3::{
     APP_ID, CLIENT_VERSION, CORRELATION_VERSION, REGISTRAR_ENDPOINT, SELF_CHAT_ID, TEMPLATE_KEY,
     TROUTER_ENDPOINT, USER_AGENT,
@@ -39,6 +40,42 @@ pub enum ChangeHint {
         root: Option<MessageId>,
     },
     Reconcile(ReconcileReason),
+    /// A new or edited chat message, whole. Only with content on.
+    Message(Box<LiveMessage>),
+    /// A chat message was deleted. Only with content on.
+    Deleted {
+        conversation: ChatId,
+        message: MessageId,
+    },
+    /// Someone else is typing in a chat. Only with content on.
+    Typing {
+        conversation: ChatId,
+        user: UserId,
+    },
+}
+/// A live chat message. Transient provider content: Debug omits it.
+#[derive(Clone)]
+pub struct LiveMessage {
+    pub conversation: ChatId,
+    pub detail: MessageDetail,
+    pub edited: bool,
+}
+impl std::fmt::Debug for LiveMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveMessage")
+            .field("conversation", &self.conversation)
+            .field("message", self.detail.metadata.reference.id())
+            .field("edited", &self.edited)
+            .finish_non_exhaustive()
+    }
+}
+/// How a notification stream reads Trouter frames.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NotificationOptions {
+    /// Decode chat messages, deletions and typing into full events instead
+    /// of change hints. Message content then passes through memory (never
+    /// logged); leave off for content-free hints.
+    pub content: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationState {
@@ -189,6 +226,14 @@ impl Session {
         capacity: usize,
         connector: Arc<dyn NotificationConnector>,
     ) -> Result<Notifications> {
+        self.notifications_with_options(capacity, connector, NotificationOptions::default())
+    }
+    pub fn notifications_with_options(
+        &self,
+        capacity: usize,
+        connector: Arc<dyn NotificationConnector>,
+        options: NotificationOptions,
+    ) -> Result<Notifications> {
         self.enabled(Backend::Ic3)?;
         if self.is_closed() {
             return Err(Error::new(ErrorCode::Closed));
@@ -212,7 +257,7 @@ impl Session {
         let task_stop = stop.clone();
         let task = tokio::spawn(async move {
             session
-                .notification_loop(connector, outbox, status_tx, task_stop)
+                .notification_loop(connector, outbox, status_tx, task_stop, options)
                 .await;
         });
         Ok(Notifications {
@@ -230,6 +275,7 @@ impl Session {
         outbox: Outbox,
         status: watch::Sender<NotificationStatus>,
         stop: CancellationToken,
+        options: NotificationOptions,
     ) {
         let mut failures = 0u32;
         let mut refresh = false;
@@ -240,7 +286,7 @@ impl Session {
                 error: None,
             });
             let result = self
-                .notification_connection(&*connector, &outbox, &status, &stop, refresh)
+                .notification_connection(&*connector, &outbox, &status, &stop, refresh, options)
                 .await;
             refresh = match &result {
                 Ok(()) => true,
@@ -289,6 +335,7 @@ impl Session {
         status: &watch::Sender<NotificationStatus>,
         stop: &CancellationToken,
         refresh: bool,
+        options: NotificationOptions,
     ) -> Result<()> {
         let mut ctx = OperationContext::with_timeout(Duration::from_secs(30));
         ctx.cancellation = stop.clone();
@@ -340,7 +387,10 @@ impl Session {
                 result => result?,
             }
             .ok_or_else(|| Error::new(ErrorCode::Network))?;
-            let effects = parse_frame(&frame)?;
+            let mut effects = parse_frame_with(&frame, options.content)?;
+            if let Some(live) = effects.live.take() {
+                effects.hint = Some(self.live_hint(live));
+            }
             for frame in effects.responses {
                 self.wait(&ctx, false, socket.send(frame)).await?;
             }
@@ -376,8 +426,68 @@ pub(crate) struct Effects {
     pub responses: Vec<String>,
     pub registration_path: Option<String>,
     pub hint: Option<ChangeHint>,
+    /// Only with content on: a chat message resource to decode.
+    pub live: Option<Live>,
 }
+pub(crate) struct Live {
+    conversation: ChatId,
+    resource: Value,
+    edited: bool,
+    /// The content-free hint to fall back to.
+    fallback: ChangeHint,
+}
+impl Session {
+    fn live_hint(&self, live: Live) -> ChangeHint {
+        let Live {
+            conversation,
+            mut resource,
+            edited,
+            fallback,
+        } = live;
+        if resource["conversationid"].is_null() {
+            resource["conversationid"] = json!(conversation.as_str());
+        }
+        // Trouter names the sender by a contacts URL on whichever chat service
+        // host served it; history checks that URL against its own region, so
+        // pass only the user's id on.
+        if let Some(user) = resource["from"]
+            .as_str()
+            .filter(|from| from.starts_with("https:"))
+            .and_then(|_| sender(&resource["from"]))
+        {
+            resource["from"] = json!(format!("8:orgid:{}", user.as_str()));
+        }
+        let reference =
+            match self.conversation(Backend::Ic3, Conversation::Chat(conversation.clone())) {
+                Ok(reference) => reference,
+                Err(_) => return fallback,
+            };
+        match crate::ic3::normalize(&resource, &reference, self) {
+            Ok(Some(detail)) if detail.metadata.deleted => ChangeHint::Deleted {
+                conversation,
+                message: detail.metadata.reference.id().clone(),
+            },
+            Ok(Some(detail)) => ChangeHint::Message(Box::new(LiveMessage {
+                conversation,
+                detail,
+                edited,
+            })),
+            _ => fallback,
+        }
+    }
+}
+fn sender(value: &Value) -> Option<UserId> {
+    let raw = percent_encoding::percent_decode_str(value.as_str()?)
+        .decode_utf8()
+        .ok()?;
+    let id = raw.rsplit('/').next()?.strip_prefix("8:orgid:")?;
+    UserId::new(id).ok()
+}
+#[cfg(test)]
 pub(crate) fn parse_frame(raw: &str) -> Result<Effects> {
+    parse_frame_with(raw, false)
+}
+pub(crate) fn parse_frame_with(raw: &str, content: bool) -> Result<Effects> {
     if raw.len() > MAX_FRAME {
         return Err(Error::new(ErrorCode::Limit));
     }
@@ -389,6 +499,7 @@ pub(crate) fn parse_frame(raw: &str) -> Result<Effects> {
         responses: vec![],
         registration_path: None,
         hint: None,
+        live: None,
     };
     match parts[0] {
         "0" | "7" => return Err(Error::new(ErrorCode::Network)),
@@ -460,7 +571,7 @@ pub(crate) fn parse_frame(raw: &str) -> Result<Effects> {
                     .or_else(|| resource["conversationLink"].as_str())
                     .or_else(|| body["resourceLink"].as_str());
                 let candidate = source.or(stream).and_then(conversation_id);
-                effects.hint = Some(match candidate {
+                effects.hint = Some(match candidate.clone() {
                     Some(conversation) => {
                         let root = activity["sourceReplyChainId"]
                             .as_str()
@@ -475,12 +586,41 @@ pub(crate) fn parse_frame(raw: &str) -> Result<Effects> {
                     }
                     None => ChangeHint::Reconcile(ReconcileReason::Gap),
                 });
+                // Chat messages only (a channel post names its reply chain).
+                if let (true, Some(conversation), Some(ChangeHint::Changed { root: None, .. })) =
+                    (content, candidate, &effects.hint)
+                {
+                    let kind = resource["messagetype"].as_str().unwrap_or("");
+                    if kind == "Control/Typing" {
+                        effects.hint = sender(&resource["from"])
+                            .map(|user| ChangeHint::Typing { conversation, user });
+                    } else if kind.starts_with("Control/") {
+                        effects.hint = None;
+                    } else if kind_is_message(&kind_name(&body)) {
+                        let fallback = effects.hint.take().expect("set above");
+                        effects.live = Some(Live {
+                            conversation,
+                            edited: kind_name(&body) == "editedmessage",
+                            resource,
+                            fallback,
+                        });
+                    }
+                }
             }
         }
         "1" | "4" | "6" | "8" => {}
         _ => return Err(protocol()),
     }
     Ok(effects)
+}
+fn kind_name(body: &Value) -> String {
+    body["resourceType"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+fn kind_is_message(kind: &str) -> bool {
+    ["newmessage", "editedmessage"].contains(&kind)
 }
 fn object(value: &Value) -> Result<Value> {
     if value.is_null() {
