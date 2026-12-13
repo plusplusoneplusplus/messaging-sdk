@@ -9,7 +9,7 @@ use messaging_connector::{
 };
 use std::sync::Arc;
 
-fn normalized(status: ConnectorStatus) -> Status {
+pub(crate) fn normalized(status: ConnectorStatus) -> Status {
     match status {
         ConnectorStatus::Disconnected => Status::Disconnected,
         ConnectorStatus::Connecting => Status::Connecting,
@@ -19,7 +19,7 @@ fn normalized(status: ConnectorStatus) -> Status {
     }
 }
 
-fn failure(error: WhatsAppError, write: bool) -> MessagingError {
+pub(crate) fn failure(error: WhatsAppError, write: bool) -> MessagingError {
     let code = match error {
         WhatsAppError::Disconnected => ErrorCode::Disconnected,
         WhatsAppError::Storage => ErrorCode::Storage,

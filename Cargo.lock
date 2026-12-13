@@ -1527,6 +1527,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "messaging-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "messaging-connector",
+ "tokio",
+]
+
+[[package]]
 name = "migrations_internals"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2518,6 +2528,7 @@ dependencies = [
  "futures-util",
  "html-escape",
  "httpdate",
+ "messaging-core",
  "percent-encoding",
  "reqwest",
  "rustls",
@@ -3236,6 +3247,7 @@ version = "0.1.0"
 dependencies = [
  "libsqlite3-sys",
  "messaging-connector",
+ "messaging-core",
  "qrcode",
  "serde",
  "sha2 0.10.9",

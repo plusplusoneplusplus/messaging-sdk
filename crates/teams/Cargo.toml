@@ -16,10 +16,16 @@ required-features = ["cli"]
 name = "cli"
 required-features = ["cli"]
 
+[[test]]
+name = "client_adapter"
+required-features = ["client", "graph"]
+
 [features]
 default = ["graph", "cli"]
 graph = []
 cli = ["dep:clap", "tokio/signal"]
+# The messaging-core adapter (TeamsMessagingClient).
+client = ["dep:messaging-core"]
 
 [dependencies]
 clap = { version = "4", optional = true }
@@ -27,6 +33,7 @@ async-trait = "0.1"
 auth = { git = "https://github.com/plusplusoneplusplus/auth-sdk", tag = "v0.1.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 httpdate = "1"
+messaging-core = { path = "../messaging-core", optional = true }
 html-escape = "0.2"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
