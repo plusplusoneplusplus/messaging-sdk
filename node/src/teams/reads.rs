@@ -58,6 +58,30 @@ pub struct TeamsIc3Message {
     pub untrusted_html: Option<String>,
     pub html_truncated: bool,
     pub mentioned_user_ids: Option<Vec<String>>,
+    /// Shared files and inline images (metadata only).
+    pub attachments: Vec<TeamsIc3Attachment>,
+    /// Reactions and who added them; absent when unknown.
+    pub reactions: Option<Vec<TeamsIc3Reaction>>,
+}
+
+/// A shared file or an inline image. Names and links are untrusted provider text.
+#[napi(object)]
+pub struct TeamsIc3Attachment {
+    /// `image` or `file`.
+    pub kind: String,
+    pub name: Option<String>,
+    /// Lower-case file extension Teams reports.
+    pub file_type: Option<String>,
+    /// HTTPS link that opens the file in Teams, OneDrive or SharePoint.
+    pub url: Option<String>,
+    /// Media-service object id of an inline image.
+    pub object_id: Option<String>,
+}
+
+#[napi(object)]
+pub struct TeamsIc3Reaction {
+    pub key: String,
+    pub user_ids: Vec<String>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -222,6 +246,30 @@ pub(super) fn publish_message(chat: &ChatId, message: MessageDetail) -> TeamsIc3
         mentioned_user_ids: message
             .mentioned_users
             .map(|users| users.into_iter().map(String::from).collect()),
+        attachments: message
+            .attachments
+            .into_iter()
+            .map(|a| TeamsIc3Attachment {
+                kind: match a.kind {
+                    teams::content::AttachmentKind::Image => "image",
+                    teams::content::AttachmentKind::File => "file",
+                }
+                .into(),
+                name: a.name,
+                file_type: a.file_type,
+                url: a.url.map(String::from),
+                object_id: a.object_id,
+            })
+            .collect(),
+        reactions: message.reactions.map(|reactions| {
+            reactions
+                .into_iter()
+                .map(|r| TeamsIc3Reaction {
+                    key: r.key,
+                    user_ids: r.users.into_iter().map(String::from).collect(),
+                })
+                .collect()
+        }),
     }
 }
 

@@ -9,6 +9,7 @@ pub mod client;
 #[cfg(feature = "client")]
 pub mod client_adapter;
 mod constants;
+pub mod content;
 pub mod error;
 pub mod http;
 pub mod ic3;

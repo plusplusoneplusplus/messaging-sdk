@@ -96,6 +96,7 @@ pub(crate) fn to_message(message: InboundWAMessage) -> Message {
             name: None,
             mime_type: Some(image.mime_type.clone()),
             size: None,
+            link: None,
             source: Some(Arc::new(Image(image))),
         })
         .collect();

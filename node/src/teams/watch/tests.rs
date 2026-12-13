@@ -81,6 +81,8 @@ fn live(
             html_truncated: false,
             sender_name: Some("Fixture Sender".into()),
             mentioned_users: Some(mentions.iter().map(|u| UserId::new(*u).unwrap()).collect()),
+            attachments: vec![],
+            reactions: None,
         },
         edited: false,
     }))

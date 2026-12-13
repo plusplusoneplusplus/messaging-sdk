@@ -203,6 +203,10 @@ pub struct MessageDetail {
     pub sender_name: Option<String>,
     /// None means incomplete/unavailable evidence, not "no mentions".
     pub mentioned_users: Option<Vec<UserId>>,
+    /// Shared files and inline images (IC3 only; metadata, nothing downloaded).
+    pub attachments: Vec<crate::content::AttachmentRef>,
+    /// Reactions and who added them; `None` when not read (Graph) or unreadable.
+    pub reactions: Option<Vec<crate::content::ReactionRef>>,
 }
 pub struct Participant {
     pub user: UserId,

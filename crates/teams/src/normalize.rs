@@ -216,5 +216,7 @@ pub(crate) fn graph(
         } else {
             mentions(&value["mentions"])
         },
+        attachments: vec![],
+        reactions: None,
     }))
 }
