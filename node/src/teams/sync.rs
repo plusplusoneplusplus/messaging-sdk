@@ -95,7 +95,7 @@ pub(super) fn attach(
         .clone()
         .ok_or_else(|| error(MessagingError::new(ErrorCode::Invalid)))?;
     let client = Arc::new(TeamsMessagingClient::new(session, Backend::Ic3, 256));
-    let engine = Arc::new(SyncEngine::new(client, Arc::new(store.store.clone()), options));
+    let engine = Arc::new(SyncEngine::new(client, Arc::new(store.handle()?), options));
     let account = engine.account().clone();
     *lifetime.engine.lock().map_err(|_| closed())? = Some(engine);
     Ok(StoreAccount { provider: account.provider, user_id: account.user.as_str().to_owned() })

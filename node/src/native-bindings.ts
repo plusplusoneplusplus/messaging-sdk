@@ -84,7 +84,8 @@ export interface MessagingWhatsAppMetadata {
 
 /**
  * A SQLite message store in one directory. Clones of the native handle
- * share one connection.
+ * share one connection; the file closes once `close` has run and every
+ * clone (in-flight reads, an attached session's engine) is gone.
  */
 export declare class NativeMessageStore {
   constructor(options: MessageStoreOptions)
@@ -99,6 +100,8 @@ export declare class NativeMessageStore {
   /** Apply the retention limits now. Returns how many messages were removed. */
   enforceRetention(): number
   sizeBytes(): number
+  /** Release this handle. Later calls fail with `Closed`. Idempotent. */
+  close(): void
 }
 
 /** A provider-neutral session. The constructor currently selects WhatsApp. */

@@ -70,4 +70,9 @@ export class MessageStore {
     sizeBytes(): number {
         try { return this.native.sizeBytes(); } catch (error) { return decodeMessagingError(error); }
     }
+
+    /** Release the file. Later calls fail with `Closed`; a session still attached keeps it open until disposed. */
+    close(): void {
+        this.native.close();
+    }
 }

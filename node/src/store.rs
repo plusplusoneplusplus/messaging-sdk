@@ -11,6 +11,7 @@ use messaging_store::{
 };
 use napi::{bindgen_prelude::PromiseRaw, Env, Error, Result};
 use napi_derive::napi;
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub(crate) fn error(value: MessagingError) -> Error {
@@ -270,10 +271,21 @@ pub(crate) fn to_outbox(o: OutboxItem) -> StoredOutboxItem {
 }
 
 /// A SQLite message store in one directory. Clones of the native handle
-/// share one connection.
+/// share one connection; the file closes once `close` has run and every
+/// clone (in-flight reads, an attached session's engine) is gone.
 #[napi]
 pub struct NativeMessageStore {
-    pub(crate) store: SqliteStore,
+    store: Mutex<Option<SqliteStore>>,
+}
+
+impl NativeMessageStore {
+    pub(crate) fn handle(&self) -> Result<SqliteStore> {
+        self.store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| error(MessagingError::new(ErrorCode::Closed)))
+    }
 }
 
 #[napi]
@@ -297,7 +309,7 @@ impl NativeMessageStore {
             max_age: Duration::from_secs(u64::from(days) * 86_400),
             max_bytes: bytes as u64,
         };
-        Ok(Self { store: SqliteStore::open(&host).map_err(error)? })
+        Ok(Self { store: Mutex::new(Some(SqliteStore::open(&host).map_err(error)?)) })
     }
 
     /// Most recent activity first.
@@ -308,7 +320,7 @@ impl NativeMessageStore {
         account: StoreAccount,
         max: u32,
     ) -> Result<PromiseRaw<'env, Vec<StoredConversation>>> {
-        let store = self.store.clone();
+        let store = self.handle()?;
         let max = limit(max)?;
         env.spawn_future(async move {
             let page = store.conversations(&account.key(), max, None).await.map_err(error)?;
@@ -324,7 +336,7 @@ impl NativeMessageStore {
         conversation_id: String,
         query: StoredMessagesQuery,
     ) -> Result<PromiseRaw<'env, Vec<StoredMessage>>> {
-        let store = self.store.clone();
+        let store = self.handle()?;
         let range = query.range()?;
         env.spawn_future(async move {
             let rows = store
@@ -345,7 +357,7 @@ impl NativeMessageStore {
         conversation_id: Option<String>,
         max: u32,
     ) -> Result<PromiseRaw<'env, Vec<StoredSearchHit>>> {
-        let store = self.store.clone();
+        let store = self.handle()?;
         let query =
             SearchQuery { text, conversation: conversation_id.map(Into::into), limit: limit(max)? };
         env.spawn_future(async move {
@@ -360,7 +372,7 @@ impl NativeMessageStore {
         env: &'env Env,
         account: StoreAccount,
     ) -> Result<PromiseRaw<'env, Vec<StoredOutboxItem>>> {
-        let store = self.store.clone();
+        let store = self.handle()?;
         env.spawn_future(async move {
             Ok(store
                 .outbox(&account.key())
@@ -379,18 +391,24 @@ impl NativeMessageStore {
         env: &'env Env,
         account: StoreAccount,
     ) -> Result<PromiseRaw<'env, ()>> {
-        let store = self.store.clone();
+        let store = self.handle()?;
         env.spawn_future(async move { store.wipe(&account.key()).await.map_err(error) })
     }
 
     /// Apply the retention limits now. Returns how many messages were removed.
     #[napi]
     pub fn enforce_retention(&self) -> Result<f64> {
-        Ok(self.store.enforce_retention(Utc::now()).map_err(error)? as f64)
+        Ok(self.handle()?.enforce_retention(Utc::now()).map_err(error)? as f64)
     }
 
     #[napi]
     pub fn size_bytes(&self) -> Result<f64> {
-        Ok(self.store.size_bytes().map_err(error)? as f64)
+        Ok(self.handle()?.size_bytes().map_err(error)? as f64)
+    }
+
+    /// Release this handle. Later calls fail with `Closed`. Idempotent.
+    #[napi]
+    pub fn close(&self) {
+        self.store.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }

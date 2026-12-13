@@ -106,6 +106,8 @@ impl Lifetime {
         if let Some(session) = self.session.lock().unwrap_or_else(|e| e.into_inner()).take() {
             session.close();
         }
+        // Drop the attached engine so its store handle (and file) can close.
+        self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 

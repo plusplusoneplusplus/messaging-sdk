@@ -15,8 +15,9 @@ afterEach(() => { cleanup.splice(0).forEach(f => f()); });
 
 function store(): MessageStore {
     const directory = mkdtempSync(join(tmpdir(), 'messaging-store-'));
-    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-    return new MessageStore({ directory });
+    const value = new MessageStore({ directory });
+    cleanup.push(() => { value.close(); rmSync(directory, { recursive: true, force: true }); });
+    return value;
 }
 
 function session(): TeamsIc3Session {
@@ -28,7 +29,7 @@ function session(): TeamsIc3Session {
 describe('built message store', () => {
     it('exposes the read methods', () => {
         expect(Object.getOwnPropertyNames(loadNativeStore().NativeMessageStore.prototype).sort())
-            .toEqual(['constructor', 'conversations', 'enforceRetention', 'messages', 'outbox', 'search', 'sizeBytes', 'wipe']);
+            .toEqual(['close', 'constructor', 'conversations', 'enforceRetention', 'messages', 'outbox', 'search', 'sizeBytes', 'wipe']);
     });
     it('opens an empty store and reads nothing for an unknown account', async () => {
         const value = store();
@@ -52,6 +53,13 @@ describe('built message store', () => {
         await expect(value.search(account, '  ')).rejects.toMatchObject({ code: 'Invalid' });
         await expect(value.conversations(account, 0)).rejects.toBeInstanceOf(MessagingError);
         await expect(value.messages(account, 'c', { limit: 10, beforeMs: 1 })).rejects.toMatchObject({ code: 'Invalid' });
+    });
+    it('fails with Closed after close, and close is idempotent', async () => {
+        const value = store();
+        value.close();
+        value.close();
+        await expect(value.outbox({ provider: 'teams', userId })).rejects.toMatchObject({ code: 'Closed' });
+        expect(() => value.sizeBytes()).toThrow(MessagingError);
     });
 });
 
