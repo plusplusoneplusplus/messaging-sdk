@@ -34,7 +34,7 @@ pub use memory::MemoryStore;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 pub use store::*;
-pub use sync::{SyncEngine, SyncOptions, SyncReport};
+pub use sync::{FlushReport, SyncEngine, SyncOptions, SyncReport};
 pub use types::*;
 
 pub use messaging_core::{ErrorCode, MessagingError, Result};

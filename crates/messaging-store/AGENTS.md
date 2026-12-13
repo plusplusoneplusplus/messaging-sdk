@@ -7,7 +7,7 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - Every backend runs `conformance::run` in its tests. A new rule gets a conformance check first.
 - The host owns location, key and retention (`StoreHost`, `KeyProvider`, `Retention`, default 90 days or 1 GiB). The crate never picks a directory or stores a key.
 - Message text and keys have no `Debug` and are never logged. No tokens are stored.
-- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Planned: offline send queue, search in the core model and Node bindings.
+- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Planned: search in the core model and Node bindings.
 
 ## SqliteStore
 
@@ -27,3 +27,8 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - Live `MessageAdded` extends the top range only for conversations synced since the last reconcile; `ConversationChanged` and `Reconcile` stop that and mark conversations stale, so a missed message is never bridged over.
 - Network cursors are not stored: backfill continues a walk within one engine, and after a restart pages from the newest again (held messages merge).
 - Messages without a sent time get the time they were seen. Authentication and permission errors stop `sync_once`; other per-conversation errors leave it stale for the next run.
+
+## Send queue
+
+- `queue_send` stores the item before any network call; `flush_outbox` sends oldest first. Success marks it `Sent { message }` and it stays until that message is stored, so the app can keep showing it.
+- Delivery unknown becomes `Unknown`, a rejection `Failed`; both wait for the user (`retry_send`, `discard_send`) and hold back later sends in that conversation. Network, timeout, rate limit and retryable errors stay `Pending` for the next flush. Nothing is ever resent on its own after an unknown delivery. Attachments are not queued (`Unsupported`).

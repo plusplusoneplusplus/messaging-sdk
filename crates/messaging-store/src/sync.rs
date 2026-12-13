@@ -17,7 +17,8 @@
 use crate::*;
 use chrono::Utc;
 use messaging_core::{
-    Conversation, ConversationId, Cursor, Event, Message, MessagingClient, Reaction,
+    Conversation, ConversationId, Cursor, Delivery, Draft, Event, Message, MessagingClient,
+    Reaction,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -390,6 +391,161 @@ impl SyncEngine {
         }
         txn.commit().await
     }
+}
+
+/// What one [`SyncEngine::flush_outbox`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlushReport {
+    pub sent: usize,
+    /// Left queued for a later flush (retryable errors, or behind an item
+    /// that waits for the user).
+    pub waiting: usize,
+    /// Need the user: failed, or delivery unknown.
+    pub needs_user: usize,
+}
+
+/// The offline send queue. Sends go out in order per conversation; a send
+/// whose delivery is unknown (or that failed) holds back the ones after it
+/// in that conversation until the user retries or discards it.
+impl SyncEngine {
+    /// Queue a message. It is stored before any network call, so it survives
+    /// going offline or a restart. Attachments are not queued.
+    pub async fn queue_send(
+        &self,
+        conversation: &ConversationId,
+        draft: &Draft,
+    ) -> Result<OutboxItem> {
+        if !draft.attachments.is_empty() {
+            return messaging_core::unsupported();
+        }
+        let now = Utc::now();
+        let item = OutboxItem {
+            local_id: local_id(now),
+            conversation: conversation.clone(),
+            text: draft.text.clone(),
+            html: draft.html,
+            mentions: draft.mentions.clone(),
+            reply_to: draft.reply_to.clone(),
+            created_at: now,
+            attempts: 0,
+            state: OutboxState::Pending,
+        };
+        let mut txn = self.store.transaction(&self.account).await?;
+        txn.put_outbox(&item).await?;
+        txn.commit().await?;
+        Ok(item)
+    }
+
+    /// Send what is queued, oldest first. A sent item stays (as `Sent`)
+    /// until its message is stored, so the app can keep showing it.
+    pub async fn flush_outbox(&self) -> Result<FlushReport> {
+        let mut report = FlushReport::default();
+        let mut blocked: HashSet<ConversationId> = HashSet::new();
+        for mut item in self.store.outbox(&self.account).await? {
+            match &item.state {
+                OutboxState::Sent { message } => {
+                    if self
+                        .store
+                        .message(&self.account, &item.conversation, message)
+                        .await?
+                        .is_some()
+                    {
+                        self.remove_outbox(&item.local_id).await?;
+                    }
+                    continue;
+                }
+                OutboxState::Failed { .. } | OutboxState::Unknown | OutboxState::Sending => {
+                    blocked.insert(item.conversation.clone());
+                    report.needs_user += 1;
+                    continue;
+                }
+                OutboxState::Pending => {}
+            }
+            if blocked.contains(&item.conversation) {
+                report.waiting += 1;
+                continue;
+            }
+            item.state = OutboxState::Sending;
+            item.attempts += 1;
+            self.put_outbox(&item).await?;
+            let draft = Draft {
+                text: item.text.clone(),
+                html: item.html,
+                mentions: item.mentions.clone(),
+                reply_to: item.reply_to.clone(),
+                attachments: vec![],
+            };
+            match self.client.send(&item.conversation, draft).await {
+                Ok(message) => {
+                    item.state = OutboxState::Sent { message };
+                    report.sent += 1;
+                }
+                Err(error) => {
+                    blocked.insert(item.conversation.clone());
+                    item.state = if error.delivery == Delivery::Unknown {
+                        report.needs_user += 1;
+                        OutboxState::Unknown
+                    } else if error.retryable
+                        || matches!(
+                            error.code,
+                            ErrorCode::Network | ErrorCode::Timeout | ErrorCode::RateLimited
+                        )
+                    {
+                        report.waiting += 1;
+                        OutboxState::Pending
+                    } else {
+                        report.needs_user += 1;
+                        OutboxState::Failed { code: error.code }
+                    };
+                }
+            }
+            self.put_outbox(&item).await?;
+        }
+        Ok(report)
+    }
+
+    /// The user chose to send a failed or unknown item again.
+    pub async fn retry_send(&self, local_id: &str) -> Result<()> {
+        let mut item = self.outbox_item(local_id).await?;
+        if !matches!(item.state, OutboxState::Failed { .. } | OutboxState::Unknown) {
+            return Err(MessagingError::new(ErrorCode::Invalid));
+        }
+        item.state = OutboxState::Pending;
+        self.put_outbox(&item).await
+    }
+
+    /// The user dropped a queued item.
+    pub async fn discard_send(&self, local_id: &str) -> Result<()> {
+        self.outbox_item(local_id).await?;
+        self.remove_outbox(local_id).await
+    }
+
+    async fn outbox_item(&self, local_id: &str) -> Result<OutboxItem> {
+        self.store
+            .outbox(&self.account)
+            .await?
+            .into_iter()
+            .find(|o| o.local_id == local_id)
+            .ok_or_else(|| MessagingError::new(ErrorCode::NotFound))
+    }
+
+    async fn put_outbox(&self, item: &OutboxItem) -> Result<()> {
+        let mut txn = self.store.transaction(&self.account).await?;
+        txn.put_outbox(item).await?;
+        txn.commit().await
+    }
+
+    async fn remove_outbox(&self, local_id: &str) -> Result<()> {
+        let mut txn = self.store.transaction(&self.account).await?;
+        txn.remove_outbox(local_id).await?;
+        txn.commit().await
+    }
+}
+
+fn local_id(now: chrono::DateTime<Utc>) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("local-{}-{}", now.timestamp_micros(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Insert `run` and merge every pair of ranges that overlap. Kept oldest
