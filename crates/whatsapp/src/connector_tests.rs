@@ -235,3 +235,41 @@ async fn sqlite_auth_initializes_and_reopens_without_connecting() {
         assert_eq!(mode & 0o777, 0o700);
     }
 }
+
+#[test]
+fn protocol_messages_become_edit_and_revoke_updates() {
+    use wa::message::protocol_message::Type;
+    let (run, _) = fixture(false);
+    let protocol = |kind: Type, edited: Option<wa::Message>| wa::Message {
+        protocol_message: wa::message::ProtocolMessage {
+            key: wa::MessageKey { id: Some("original".into()), ..Default::default() }.into(),
+            r#type: Some(kind),
+            edited_message: edited.map(Into::into).unwrap_or_default(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let edit = protocol(Type::MESSAGE_EDIT, Some(wa::Message::text("fixed")));
+    match run.protocol_update(&edit, &info("456@g.us", "edit-stanza", false)) {
+        Some(ConnectorUpdate::Edited { chat_jid, message_id, text, .. }) => {
+            assert_eq!(chat_jid, "456@g.us");
+            assert_eq!(message_id, "original");
+            assert_eq!(text, "fixed");
+        }
+        _ => panic!("expected an edit"),
+    }
+    // Edits are never ingested as new messages.
+    assert!(run.ingest(&edit, &info("456@g.us", "edit-stanza", false)).is_none());
+    let revoke = protocol(Type::REVOKE, None);
+    assert!(matches!(
+        run.protocol_update(&revoke, &info("456@g.us", "revoke-stanza", false)),
+        Some(ConnectorUpdate::Revoked { message_id, .. }) if message_id == "original"
+    ));
+    // An edit with no text, status broadcasts and ordinary messages are not updates.
+    assert!(run
+        .protocol_update(&protocol(Type::MESSAGE_EDIT, None), &info("456@g.us", "x", false))
+        .is_none());
+    assert!(run.protocol_update(&revoke, &info("status@broadcast", "x", false)).is_none());
+    assert!(run.protocol_update(&wa::Message::text("hi"), &info("456@g.us", "x", false)).is_none());
+}

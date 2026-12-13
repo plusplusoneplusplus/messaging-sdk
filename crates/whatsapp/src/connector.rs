@@ -108,6 +108,49 @@ impl Run {
         })
     }
 
+    /// A protocol message that edits or revokes an earlier message.
+    fn protocol_update(
+        &self,
+        message: &wa::Message,
+        info: &MessageInfo,
+    ) -> Option<ConnectorUpdate> {
+        use wa::message::protocol_message::Type;
+        let chat = info.source.chat.to_string();
+        if chat == "status@broadcast" {
+            return None;
+        }
+        let protocol = message.get_base_message().protocol_message.as_option()?;
+        let target = protocol.key.as_option()?.id.clone().filter(|id| !id.is_empty())?;
+        match protocol.r#type? {
+            Type::REVOKE => Some(ConnectorUpdate::Revoked { chat_jid: chat, message_id: target }),
+            Type::MESSAGE_EDIT => {
+                let edited = protocol.edited_message.as_option()?.get_base_message();
+                let text = edited
+                    .conversation
+                    .as_deref()
+                    .or_else(|| {
+                        edited.extended_text_message.as_option().and_then(|m| m.text.as_deref())
+                    })
+                    .filter(|t| !t.is_empty())?;
+                Some(ConnectorUpdate::Edited {
+                    chat_jid: chat,
+                    message_id: target,
+                    sender_jid: info.source.sender.to_string(),
+                    text: text.into(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    async fn update(&self, update: ConnectorUpdate) {
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => {},
+            _ = AssertUnwindSafe(async { self.observer.on_update(update).await }).catch_unwind() => {},
+        }
+    }
+
     fn ingest(&self, message: &wa::Message, info: &MessageInfo) -> Option<InboundWAMessage> {
         if self.cancel.is_cancelled() {
             return None;
@@ -220,8 +263,39 @@ impl Run {
                 let _ =
                     catch_unwind(AssertUnwindSafe(|| self.observer.on_error(WhatsAppError::Start)));
             }
+            Event::Receipt(receipt)
+                if !receipt.source.is_from_me
+                    && matches!(
+                        receipt.r#type,
+                        whatsapp_rust::types::presence::ReceiptType::Read
+                    ) =>
+            {
+                self.update(ConnectorUpdate::Read {
+                    chat_jid: receipt.source.chat.to_string(),
+                    reader_jid: receipt.source.sender.to_string(),
+                    message_ids: receipt.message_ids.iter().map(|id| id.to_string()).collect(),
+                })
+                .await;
+            }
+            Event::ChatPresence(presence)
+                if !presence.source.is_from_me
+                    && matches!(
+                        presence.state,
+                        whatsapp_rust::types::presence::ChatPresence::Composing
+                    ) =>
+            {
+                self.update(ConnectorUpdate::Typing {
+                    chat_jid: presence.source.chat.to_string(),
+                    user_jid: presence.source.sender.to_string(),
+                })
+                .await;
+            }
             Event::Messages(_) => {
                 for inbound in event.messages() {
+                    if let Some(update) = self.protocol_update(&inbound.message, &inbound.info) {
+                        self.update(update).await;
+                        continue;
+                    }
                     if let Some(message) = self.ingest(&inbound.message, &inbound.info) {
                         tokio::select! {
                             biased;
@@ -318,6 +392,8 @@ impl WhatsAppConnector {
                     EventKind::PairError,
                     EventKind::StreamError,
                     EventKind::Messages,
+                    EventKind::Receipt,
+                    EventKind::ChatPresence,
                 ],
                 move |event, client| {
                     let run = run.clone();

@@ -61,6 +61,19 @@ pub struct InboundWAMessage {
     pub images: Vec<InboundImage>,
 }
 
+/// Changes to existing messages and chat activity. Transient content: no Debug.
+#[derive(Clone)]
+pub enum ConnectorUpdate {
+    /// Someone edited a message; `text` is the new text.
+    Edited { chat_jid: String, message_id: String, sender_jid: String, text: String },
+    /// A message was deleted for everyone.
+    Revoked { chat_jid: String, message_id: String },
+    /// Another person read these messages.
+    Read { chat_jid: String, reader_jid: String, message_ids: Vec<String> },
+    /// Another person started typing.
+    Typing { chat_jid: String, user_jid: String },
+}
+
 /// Messages within one SDK batch run in order; separate batches may overlap.
 /// Do not await stop/start inside this callback;
 /// schedule lifecycle changes on the owning task. Observer panics are isolated.
@@ -68,6 +81,8 @@ pub struct InboundWAMessage {
 pub trait ConnectorObserver: Send + Sync + 'static {
     async fn on_message(&self, message: InboundWAMessage);
     fn on_qr(&self, _qr: &str) {}
+    /// Edits, deletions, read receipts and typing. Off unless overridden.
+    async fn on_update(&self, _update: ConnectorUpdate) {}
     fn on_status_change(&self, _status: ConnectorStatus) {}
     fn on_error(&self, _error: WhatsAppError) {}
 }
