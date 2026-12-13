@@ -56,6 +56,7 @@ struct Lifetime {
     session: Mutex<Option<Session>>,
     requests: Mutex<std::collections::HashMap<u32, CancellationToken>>,
     watch: Mutex<Option<Arc<watch::Watch>>>,
+    engine: sync::EngineSlot,
 }
 
 impl Lifetime {
@@ -105,6 +106,8 @@ impl Lifetime {
         if let Some(session) = self.session.lock().unwrap_or_else(|e| e.into_inner()).take() {
             session.close();
         }
+        // Drop the attached engine so its store handle (and file) can close.
+        self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
@@ -232,6 +235,80 @@ impl NativeTeamsIc3Session {
         Ok(())
     }
 
+    /// Keep `store` in step with this account: live events from `watch` are
+    /// applied to it, and the sync methods below fill it. Needs `connect`.
+    #[napi]
+    pub fn attach_store(
+        &self,
+        store: &crate::store::NativeMessageStore,
+        options: Option<sync::TeamsIc3SyncOptions>,
+    ) -> Result<crate::store::StoreAccount> {
+        sync::attach(&self.lifetime, store, options.unwrap_or_default())
+    }
+
+    /// Refresh the chat list and the history of chats that changed.
+    #[napi]
+    pub fn sync_once<'env>(
+        &self,
+        env: &'env Env,
+        request_id: u32,
+    ) -> Result<PromiseRaw<'env, sync::TeamsIc3SyncReport>> {
+        sync::sync_once(env, self.lifetime.clone(), request_id)
+    }
+
+    /// Read older history of one stored conversation, up to `pages` pages.
+    #[napi]
+    pub fn backfill<'env>(
+        &self,
+        env: &'env Env,
+        request_id: u32,
+        conversation_id: String,
+        pages: u32,
+    ) -> Result<PromiseRaw<'env, u32>> {
+        sync::backfill(env, self.lifetime.clone(), request_id, conversation_id, pages)
+    }
+
+    /// Queue a text message for `flushOutbox`; stored before any network call.
+    #[napi]
+    pub fn queue_send<'env>(
+        &self,
+        env: &'env Env,
+        conversation_id: String,
+        text: String,
+    ) -> Result<PromiseRaw<'env, crate::store::StoredOutboxItem>> {
+        sync::queue_send(env, &self.lifetime, conversation_id, text)
+    }
+
+    /// Send what is queued, oldest first. Not cancellable once started.
+    #[napi]
+    pub fn flush_outbox<'env>(
+        &self,
+        env: &'env Env,
+        request_id: u32,
+    ) -> Result<PromiseRaw<'env, sync::TeamsIc3FlushReport>> {
+        sync::flush(env, self.lifetime.clone(), request_id)
+    }
+
+    /// The user chose to send a failed or unknown item again.
+    #[napi]
+    pub fn retry_send<'env>(
+        &self,
+        env: &'env Env,
+        local_id: String,
+    ) -> Result<PromiseRaw<'env, ()>> {
+        sync::retry(env, &self.lifetime, local_id)
+    }
+
+    /// The user dropped a queued item.
+    #[napi]
+    pub fn discard_send<'env>(
+        &self,
+        env: &'env Env,
+        local_id: String,
+    ) -> Result<PromiseRaw<'env, ()>> {
+        sync::discard(env, &self.lifetime, local_id)
+    }
+
     #[napi]
     pub fn cancel(&self, request_id: u32) {
         if let Some(token) =
@@ -258,3 +335,5 @@ mod credentials;
 mod operation;
 
 mod watch;
+
+mod sync;

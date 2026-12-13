@@ -7,7 +7,7 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - Every backend runs `conformance::run` in its tests. A new rule gets a conformance check first.
 - The host owns location, key and retention (`StoreHost`, `KeyProvider`, `Retention`, default 90 days or 1 GiB). The crate never picks a directory or stores a key.
 - Message text and keys have no `Debug` and are never logged. No tokens are stored.
-- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Planned: search in the core model and Node bindings.
+- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Node: `node/src/store.rs` (`NativeMessageStore`, reads) and `node/src/teams/sync.rs` (engine on the Teams session; network calls run under the JS request id so credentials resolve; `flushOutbox` is never cancelled mid-send; watch events are applied in order).
 
 ## SqliteStore
 

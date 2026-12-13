@@ -24,7 +24,11 @@ This repo replaces [teams-sdk](https://github.com/plusplusoneplusplus/teams-sdk)
 ## Node bindings
 
 `node/` holds the N-API bindings: the `messaging-node` crate (Teams IC3
-session, WhatsApp messaging connector) and a TypeScript wrapper over it.
+session, WhatsApp messaging connector, local message store) and a TypeScript
+wrapper over it. `MessageStore` opens a store in an app-owned directory;
+`TeamsIc3Session.attachStore` keeps it in step (`syncOnce`, `backfill`, live
+`watch` events, and the offline send queue: `queueSend`, `flushOutbox`,
+`retrySend`, `discardSend`).
 
 ```sh
 cd node

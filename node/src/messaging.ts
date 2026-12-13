@@ -92,7 +92,7 @@ function projectFailure(value: unknown): MessagingError {
     }
     return new MessagingError('Connection', 'Unknown');
 }
-function decode(error: unknown): never {
+export function decodeMessagingError(error: unknown): never {
     if (error instanceof NativeAddonLoadError || error instanceof MessagingError) throw error;
     const message = error instanceof Error ? error.message : '';
     if (message.startsWith('[messaging]')) {
@@ -161,7 +161,7 @@ export class WhatsAppConnector implements MessagingConnector {
         this.lifetime.abort();
         const epoch = ++this.epoch;
         try { await this.native.stop(); }
-        catch (error) { decode(error); }
+        catch (error) { decodeMessagingError(error); }
         if (epoch === this.epoch) {
             try { await this.options.onStatusChange?.('disconnected'); } catch {}
         }
@@ -254,7 +254,7 @@ export class WhatsAppConnector implements MessagingConnector {
             const value = await Promise.race([promise, cancelled]);
             if (signal.aborted) throw failure();
             return value;
-        } catch (error) { return decode(error); }
+        } catch (error) { return decodeMessagingError(error); }
         finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
     }
 }
