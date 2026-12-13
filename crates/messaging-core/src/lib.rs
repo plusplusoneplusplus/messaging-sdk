@@ -13,6 +13,7 @@
 mod client;
 mod events;
 mod model;
+pub mod notify;
 
 pub use async_trait::async_trait;
 pub use client::*;
