@@ -33,6 +33,8 @@ Callers own credential-source policy. `azure_cli` adapts auth to the Teams token
 
 The `client` feature adds `TeamsMessagingClient`, the messaging-core adapter. Conversation ids are `chat/<chat>`, `channel/<team>/<channel>` or `thread/<team>/<channel>/<root>`, percent-encoded; `conversations` lists chats only; events are Trouter hints as `ConversationChanged` or `Reconcile`; sends follow `Routes`; only `like` reactions; attachments and chat `reply_to` are `Unsupported`.
 
+`oauth` signs a desktop user in through auth-sdk Microsoft OAuth with Microsoft's first-party Azure CLI public client ID (`AZURE_CLI_CLIENT_ID`) by default. `OAuthConfig::sign_in` runs the interactive flow for `Graph` or `Ic3`; `OAuthCredentials` is a `TokenProvider` pinned to one account and audience that reads the shared refresh token (one stored credential serves both resources) and never signs in by itself: a missing credential is an authentication error before any network call.
+
 The SDK has no login, profile, chat-title, create, attachment, edit/delete, durable delta, or command admission.
 
 ## CLI

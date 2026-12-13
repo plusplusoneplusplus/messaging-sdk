@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod models;
 mod normalize;
 pub mod notifications;
+pub mod oauth;
 pub mod session;
 
 pub use client::{TeamsClient, TeamsClientBuilder};
