@@ -119,6 +119,18 @@ export declare class NativeTeamsIc3Session {
   connect(credential: TeamsIc3Credential): TeamsIc3Account
   dispose(): void
   request(requestId: number, request: TeamsIc3Request, timeoutMs?: number | undefined | null): Promise<TeamsIc3Result>
+  /**
+   * Stream live events (and notifications, with `options.notify`) to
+   * `on_event` until `unwatch`, `dispose` or a `stopped` event. One at a time.
+   */
+  watch(options: TeamsIc3WatchOptions, onEvent: (arg: TeamsIc3LiveEvent) => void): void
+  unwatch(): void
+  /** Change the notification policy of the running watch. */
+  setNotifyPolicy(policy: TeamsIc3NotifyPolicy): void
+  /** Mute or unmute one chat's notifications in this app. */
+  setChatMuted(chatId: string, muted: boolean): void
+  /** The user opened a chat in this app: clear its notifications. */
+  chatViewed(chatId: string): void
   cancel(requestId: number): void
 }
 
@@ -208,6 +220,18 @@ export interface TeamsIc3HistoryPage {
   rawCount: number
 }
 
+export type TeamsIc3LiveEvent =
+  | { kind: 'messageAdded', message: TeamsIc3Message }
+  | { kind: 'messageEdited', message: TeamsIc3Message }
+  | { kind: 'messageDeleted', chatId: string, messageId: string }
+  | { kind: 'typing', chatId: string, userId: string }
+  | { kind: 'changed', chatId: string, rootMessageId?: string }
+  | { kind: 'reconcile', reason: string }
+  | { kind: 'notify', notification: TeamsIc3Notification, totalUnread: number }
+  | { kind: 'retract', chatId: string, messageId: string, totalUnread: number }
+  | { kind: 'clear', chatId: string, totalUnread: number }
+  | { kind: 'stopped', reason: string }
+
 export interface TeamsIc3Message {
   chatId: string
   chatKind?: string
@@ -223,6 +247,29 @@ export interface TeamsIc3Message {
   untrustedHtml?: string
   htmlTruncated: boolean
   mentionedUserIds?: Array<string>
+}
+
+/** One notification to show, replacing any earlier one for the same chat. */
+export interface TeamsIc3Notification {
+  chatId: string
+  messageId: string
+  /** Chat topic when known. Untrusted provider text. */
+  title?: string
+  sender?: string
+  /** One plain line, at most 140 characters. Untrusted provider text. */
+  preview: string
+  /** `direct`, `mention`, `reply` or `group`. */
+  reason: string
+  /** Unread messages in this chat, this one included. */
+  unread: number
+  at?: string
+}
+
+export interface TeamsIc3NotifyPolicy {
+  /** `all`, `mentionsAndReplies` (default) or `off`. Direct messages always notify. */
+  groups?: string
+  /** Keep counting unread messages but notify nothing. */
+  doNotDisturb?: boolean
 }
 
 export type TeamsIc3Request =
@@ -250,4 +297,9 @@ export type TeamsIc3Result =
 export interface TeamsIc3SessionOptions {
   region: string
   timeoutMs?: number
+}
+
+export interface TeamsIc3WatchOptions {
+  /** Turns on notifications. Without it the watch only streams live events. */
+  notify?: TeamsIc3NotifyPolicy
 }

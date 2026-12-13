@@ -55,6 +55,7 @@ struct Lifetime {
     cancellation: CancellationToken,
     session: Mutex<Option<Session>>,
     requests: Mutex<std::collections::HashMap<u32, CancellationToken>>,
+    watch: Mutex<Option<Arc<watch::Watch>>>,
 }
 
 impl Lifetime {
@@ -184,6 +185,53 @@ impl NativeTeamsIc3Session {
         )
     }
 
+    /// Stream live events (and notifications, with `options.notify`) to
+    /// `on_event` until `unwatch`, `dispose` or a `stopped` event. One at a time.
+    #[napi]
+    pub fn watch(
+        &self,
+        options: watch::TeamsIc3WatchOptions,
+        on_event: napi::bindgen_prelude::Function<'_, watch::TeamsIc3LiveEvent, ()>,
+    ) -> Result<()> {
+        self.credentials()?;
+        watch::start(&self.lifetime, options, on_event)
+    }
+
+    #[napi]
+    pub fn unwatch(&self) {
+        watch::stop(&self.lifetime);
+    }
+
+    /// Change the notification policy of the running watch.
+    #[napi]
+    pub fn set_notify_policy(&self, policy: watch::TeamsIc3NotifyPolicy) -> Result<()> {
+        let policy = policy.policy().map_err(error)?;
+        match watch::current(&self.lifetime) {
+            Some(watch) if watch.set_policy(policy) => Ok(()),
+            _ => Err(error(teams::Error::new(ErrorCode::InvalidTarget))),
+        }
+    }
+
+    /// Mute or unmute one chat's notifications in this app.
+    #[napi]
+    pub fn set_chat_muted(&self, chat_id: String, muted: bool) -> Result<()> {
+        let chat = teams::ChatId::new(chat_id).map_err(error)?;
+        match watch::current(&self.lifetime) {
+            Some(watch) if watch.set_muted(&chat, muted) => Ok(()),
+            _ => Err(error(teams::Error::new(ErrorCode::InvalidTarget))),
+        }
+    }
+
+    /// The user opened a chat in this app: clear its notifications.
+    #[napi]
+    pub fn chat_viewed(&self, chat_id: String) -> Result<()> {
+        let chat = teams::ChatId::new(chat_id).map_err(error)?;
+        if let Some(watch) = watch::current(&self.lifetime) {
+            watch.read(&chat);
+        }
+        Ok(())
+    }
+
     #[napi]
     pub fn cancel(&self, request_id: u32) {
         if let Some(token) =
@@ -208,3 +256,5 @@ mod reads;
 mod credentials;
 
 mod operation;
+
+mod watch;

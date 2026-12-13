@@ -195,7 +195,7 @@ impl RequestState {
     }
 }
 
-fn publish_message(chat: &ChatId, message: MessageDetail) -> TeamsIc3Message {
+pub(super) fn publish_message(chat: &ChatId, message: MessageDetail) -> TeamsIc3Message {
     let metadata = message.metadata;
     let (kind, id) = match metadata.author {
         Some(Author::User(id)) => ("user", Some(id.as_str().to_owned())),
