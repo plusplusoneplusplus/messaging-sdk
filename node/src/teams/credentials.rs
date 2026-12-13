@@ -66,6 +66,9 @@ type Callback = ThreadsafeFunction<
 >;
 pub(super) struct Provider(Callback);
 tokio::task_local! { pub(super) static REQUEST_ID: u32; }
+/// Credential request id for the live-event watch. JS request ids start at 1,
+/// so 0 never names a one-shot request.
+pub(super) const WATCH_REQUEST_ID: u32 = 0;
 impl Provider {
     pub(super) fn new(
         callback: Function<'_, TeamsIc3CredentialRequest, Promise<TeamsIc3Credential>>,
@@ -108,9 +111,9 @@ impl TokenProvider for Provider {
         audience: Audience,
         force_refresh: bool,
     ) -> teams::Result<AccessToken> {
-        let id = REQUEST_ID
-            .try_with(|id| *id)
-            .map_err(|_| teams::Error::new(ErrorCode::Configuration))?;
+        // Trouter runs on its own task, outside any request scope: it asks
+        // for credentials as the watch.
+        let id = REQUEST_ID.try_with(|id| *id).unwrap_or(WATCH_REQUEST_ID);
         let credential = self.get(id, false, force_refresh).await?;
         if credential.account()? != *account {
             return Err(teams::Error::new(ErrorCode::Authentication));

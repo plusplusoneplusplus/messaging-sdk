@@ -173,11 +173,8 @@ fn next(cursor: Option<TeamsCursor>) -> Option<Cursor> {
     cursor.map(Cursor::wrap)
 }
 
-pub(crate) fn to_message(
-    detail: MessageDetail,
-    conversation: &ConversationId,
-    me: &str,
-) -> Message {
+/// One Teams message as a messaging-core message in `conversation`.
+pub fn to_message(detail: MessageDetail, conversation: &ConversationId, me: &str) -> Message {
     let meta = detail.metadata;
     let id = meta.reference.id().as_str().to_owned();
     let mut out = Message::new(id.clone(), conversation.clone());
@@ -211,7 +208,9 @@ pub(crate) fn to_message(
     out
 }
 
-pub(crate) fn to_conversation(chat: Chat, me: &str) -> Conversation {
+/// One IC3 or Graph chat list row as a messaging-core conversation. `me` is
+/// the signed-in user's id, for the last message's `from_self`.
+pub fn to_conversation(chat: Chat, me: &str) -> Conversation {
     let id = encode(chat.reference.conversation());
     let mut out = Conversation::new(id.clone(), kind(chat.kind));
     out.title = chat.title;
@@ -254,7 +253,10 @@ fn reconcile(reason: TeamsReconcile) -> ReconcileReason {
     }
 }
 
-pub(crate) fn hint_event(hint: ChangeHint, me: &str) -> Event {
+/// One Trouter hint as the messaging-core event [`TeamsMessagingClient::events`]
+/// would emit for it, for callers that read [`Session::notifications_with_options`]
+/// themselves.
+pub fn hint_event(hint: ChangeHint, me: &str) -> Event {
     match hint {
         ChangeHint::Message(live) => {
             let live = *live;

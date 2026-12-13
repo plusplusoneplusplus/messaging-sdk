@@ -1541,7 +1541,9 @@ name = "messaging-node"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "messaging-connector",
+ "messaging-core",
  "napi",
  "napi-build",
  "napi-derive",

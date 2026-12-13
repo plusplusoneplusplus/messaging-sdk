@@ -34,6 +34,13 @@ export type TeamsIc3Result<K extends TeamsIc3Request['kind']> = Extract<Bindings
 const writeKinds: ReadonlySet<TeamsIc3Request['kind']> = new Set<TeamsIc3Request['kind']>([
     'sendMessage', 'setReaction', 'editMessage', 'deleteMessage', 'removeReaction', 'sendTyping', 'markRead',
 ]);
+export type TeamsIc3LiveEvent = Bindings.TeamsIc3LiveEvent;
+export type TeamsIc3Notification = Readonly<Bindings.TeamsIc3Notification>;
+export type TeamsIc3NotifyPolicy = {
+    groups?: 'all' | 'mentionsAndReplies' | 'off';
+    doNotDisturb?: boolean;
+};
+export type TeamsIc3WatchOptions = { notify?: TeamsIc3NotifyPolicy };
 export type TeamsIc3Page<T> = Readonly<{ items: readonly T[]; next?: TeamsIc3Cursor; rawCount: number }>;
 
 export type NativeTeamsDelivery = 'NotAttempted' | 'Rejected' | 'Unknown';
@@ -78,11 +85,13 @@ export function loadNativeTeams(): TeamsAddon {
     const addon = loadNativeAddon() as Partial<TeamsAddon>;
     const session = addon.NativeTeamsIc3Session;
     if (typeof session !== 'function'
-        || !['connect', 'request', 'cancel', 'dispose'].every(method => typeof Reflect.get(session.prototype, method) === 'function')) {
+        || !['connect', 'request', 'cancel', 'dispose', 'watch', 'unwatch', 'setNotifyPolicy', 'setChatMuted', 'chatViewed'].every(method => typeof Reflect.get(session.prototype, method) === 'function')) {
         throw new NativeAddonLoadError(`messaging-sdk: missing IC3 session capability. ${REBUILD_HINT}`);
     }
     return { NativeTeamsIc3Session: session };
 }
+
+const WATCH_REQUEST_ID = 0;
 
 /** One account and credential source. Disposing the session leaves the caller-owned provider intact. */
 export class TeamsIc3Session {
@@ -90,6 +99,8 @@ export class TeamsIc3Session {
     private readonly lifetime = new AbortController();
     private readonly pending = new Map<number, { signal: AbortSignal; credentialReady: boolean }>();
     private nextId = 0;
+    private watching?: { signal: AbortSignal; credentialReady: boolean };
+    private stopWatch?: AbortController;
 
     constructor(private readonly options: TeamsIc3SessionOptions) {
         try {
@@ -100,7 +111,8 @@ export class TeamsIc3Session {
             const owner = new WeakRef(this);
             this.native = new (loadNativeTeams().NativeTeamsIc3Session)(options, async request => {
                 const session = owner.deref();
-                const pending = session?.pending.get(request.requestId);
+                // Request id 0 is the live-event watch, which asks for credentials on its own.
+                const pending = request.requestId === WATCH_REQUEST_ID ? session?.watching : session?.pending.get(request.requestId);
                 const signal = pending?.signal;
                 if (!signal || signal.aborted) throw new NativeTeamsError('Cancelled');
                 const credential = await session!.options.credentials.getCredential({
@@ -162,6 +174,52 @@ export class TeamsIc3Session {
             deadline.abort();
             this.pending.delete(id);
         }
+    }
+
+    /**
+     * Stream live Teams events to `onEvent` until `unwatch`, `dispose` or a
+     * `stopped` event. With `options.notify`, also emits `notify`, `retract`
+     * and `clear` for new-message notifications. One watch at a time.
+     */
+    watch(options: TeamsIc3WatchOptions, onEvent: (event: TeamsIc3LiveEvent) => void): void {
+        if (this.lifetime.signal.aborted) throw new NativeTeamsError('Closed');
+        if (typeof onEvent !== 'function') throw new NativeTeamsError('Configuration');
+        const stop = new AbortController();
+        const watching = { signal: AbortSignal.any([this.lifetime.signal, stop.signal]), credentialReady: false };
+        const previous = { watching: this.watching, stop: this.stopWatch };
+        this.watching = watching;
+        this.stopWatch = stop;
+        try {
+            this.native.watch(options ?? {}, event => {
+                if (event.kind === 'stopped' && this.watching === watching) {
+                    this.watching = undefined;
+                    this.stopWatch = undefined;
+                }
+                try { onEvent(event); } catch { /* a listener failure must not stop the stream */ }
+            });
+        } catch (error) {
+            this.watching = previous.watching;
+            this.stopWatch = previous.stop;
+            decodeNativeTeamsError(error);
+        }
+    }
+
+    unwatch(): void {
+        this.stopWatch?.abort();
+        this.native.unwatch();
+    }
+
+    setNotifyPolicy(policy: TeamsIc3NotifyPolicy): void {
+        try { this.native.setNotifyPolicy(policy); } catch (error) { decodeNativeTeamsError(error); }
+    }
+
+    setChatMuted(chatId: string, muted: boolean): void {
+        try { this.native.setChatMuted(chatId, muted); } catch (error) { decodeNativeTeamsError(error); }
+    }
+
+    /** The user opened a chat in the app: clears its notifications. */
+    chatViewed(chatId: string): void {
+        try { this.native.chatViewed(chatId); } catch (error) { decodeNativeTeamsError(error); }
     }
 
     dispose(): void { this.lifetime.abort(); this.native.dispose(); }

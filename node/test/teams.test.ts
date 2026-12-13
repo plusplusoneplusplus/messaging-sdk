@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NativeTeamsError, TeamsIc3Session, loadNativeTeams, decodeNativeTeamsError } from '../src/teams';
-import type { TeamsIc3Credential, TeamsIc3CredentialProvider } from '../src/teams';
+import type { TeamsIc3Credential, TeamsIc3CredentialProvider, TeamsIc3LiveEvent } from '../src/teams';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const userId = '22222222-2222-4222-8222-222222222222';
@@ -14,10 +14,10 @@ function session(provider: TeamsIc3CredentialProvider = { getCredential: async (
 afterEach(() => { sessions.splice(0).forEach(value => value.dispose()); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('built IC3 session and credential provider', () => {
-    it('exposes one native session and four methods without operation or write handles', () => {
+    it('exposes one native session with request and watch methods but no operation or write handles', () => {
         const addon = loadNativeTeams();
         expect(Object.getOwnPropertyNames(addon.NativeTeamsIc3Session.prototype).sort())
-            .toEqual(['cancel', 'connect', 'constructor', 'dispose', 'request']);
+            .toEqual(['cancel', 'chatViewed', 'connect', 'constructor', 'dispose', 'request', 'setChatMuted', 'setNotifyPolicy', 'unwatch', 'watch']);
     });
     it('does not acquire credentials at construction and pins the provider account at connect', async () => {
         const getCredential = vi.fn(async () => credential());
@@ -139,5 +139,61 @@ describe('built IC3 session and credential provider', () => {
     it('preserves safe delivery and retry metadata', () => {
         expect(() => decodeNativeTeamsError(new Error('[teams-sdk:RateLimited:Rejected:429:2000] private')))
             .toThrow(expect.objectContaining({ code: 'RateLimited', delivery: 'Rejected', status: 429, retryAfterMs: 2000 }));
+    });
+});
+
+describe('live event watch', () => {
+    // The watch asks for credentials on its own; a provider that never answers
+    // for it keeps these tests off the network.
+    function watching() {
+        const getCredential = vi.fn((request: Parameters<TeamsIc3CredentialProvider['getCredential']>[0]) =>
+            getCredential.mock.calls.length === 1 ? Promise.resolve(credential()) : new Promise<TeamsIc3Credential>((_, reject) => {
+                request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            }));
+        return { value: session({ getCredential }), getCredential };
+    }
+    it('needs a connected session', () => {
+        expect(() => session().watch({}, () => {})).toThrow(expect.objectContaining({ code: 'InvalidTarget' }));
+    });
+    it.each(['', 'All', 'mentions'])('rejects notify group mode %j', async groups => {
+        const { value } = watching();
+        await value.connect();
+        expect(() => value.watch({ notify: { groups: groups as 'all' } }, () => {})).toThrow(expect.objectContaining({ code: 'Configuration' }));
+    });
+    it('runs one watch at a time, asks for credentials as the watch and stops on unwatch', async () => {
+        const { value, getCredential } = watching();
+        await value.connect();
+        const events: TeamsIc3LiveEvent[] = [];
+        value.watch({ notify: { groups: 'mentionsAndReplies' } }, event => events.push(event));
+        expect(() => value.watch({}, () => {})).toThrow(expect.objectContaining({ code: 'InvalidTarget' }));
+        value.setNotifyPolicy({ groups: 'all', doNotDisturb: true });
+        value.setChatMuted('19:chat@thread.v2', true);
+        value.chatViewed('19:chat@thread.v2');
+        await vi.waitFor(() => expect(getCredential).toHaveBeenCalledTimes(2));
+        expect(getCredential.mock.calls[1][0]).toMatchObject({ purpose: 'read' });
+        const signal = getCredential.mock.calls[1][0].signal;
+        value.unwatch();
+        expect(signal.aborted).toBe(true);
+        await vi.waitFor(() => expect(events).toContainEqual({ kind: 'stopped', reason: 'unwatched' }));
+        expect(() => value.setNotifyPolicy({})).toThrow(expect.objectContaining({ code: 'InvalidTarget' }));
+        value.watch({}, () => {});
+    });
+    it('notify settings need a watch with notifications on', async () => {
+        const { value } = watching();
+        await value.connect();
+        value.chatViewed('19:chat@thread.v2');
+        value.watch({}, () => {});
+        expect(() => value.setNotifyPolicy({ groups: 'off' })).toThrow(expect.objectContaining({ code: 'InvalidTarget' }));
+        expect(() => value.setChatMuted('19:chat@thread.v2', true)).toThrow(expect.objectContaining({ code: 'InvalidTarget' }));
+        expect(() => value.chatViewed('')).toThrow(expect.objectContaining({ code: 'InvalidTarget' }));
+    });
+    it('ends with a closed event on dispose', async () => {
+        const { value } = watching();
+        await value.connect();
+        const events: TeamsIc3LiveEvent[] = [];
+        value.watch({}, event => events.push(event));
+        value.dispose();
+        await vi.waitFor(() => expect(events).toContainEqual({ kind: 'stopped', reason: 'closed' }));
+        expect(() => value.watch({}, () => {})).toThrow(expect.objectContaining({ code: 'Closed' }));
     });
 });

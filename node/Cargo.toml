@@ -10,7 +10,8 @@ description = "N-API bindings for messaging-sdk (Teams IC3 session, WhatsApp con
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-teams = { path = "../crates/teams", default-features = false }
+teams = { path = "../crates/teams", default-features = false, features = ["client"] }
+messaging-core = { path = "../crates/messaging-core" }
 messaging-connector = { path = "../crates/messaging-connector", features = ["napi"] }
 whatsapp = { path = "../crates/whatsapp" }
 async-trait = "0.1"
@@ -25,6 +26,7 @@ tokio-util = "0.7"
 # run time instead, so `cargo test --workspace` links.
 napi = { version = "3", default-features = false, features = ["napi5", "tokio_rt", "dyn-symbols"] }
 reqwest = { version = "0.12", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [build-dependencies]
 napi-build = "2"

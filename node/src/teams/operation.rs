@@ -220,9 +220,13 @@ impl Request {
     ) -> teams::Result<TeamsIc3Result> {
         match self {
             Request::Read(collection, cursor) => match collection {
-                Collection::Chats => Ok(TeamsIc3Result::Chats {
-                    page: state.publish_chats(state.chats(cursor.as_ref()).await?)?,
-                }),
+                Collection::Chats => {
+                    let page = state.chats(cursor.as_ref()).await?;
+                    if let Some(watch) = super::watch::current(&state.owner) {
+                        watch.learn(&page.items, state.session.account().user.as_str());
+                    }
+                    Ok(TeamsIc3Result::Chats { page: state.publish_chats(page)? })
+                }
                 Collection::History(ref chat) | Collection::ThreadHistory(ref chat, _) => {
                     let root = match &collection {
                         Collection::ThreadHistory(_, root) => Some(root),
@@ -281,10 +285,13 @@ impl Request {
                         .send_typing(&chat, &credential, &state.ctx)
                         .await
                         .map(|_| TeamsIc3Result::TypingSent {}),
-                    Request::MarkRead(chat, up_to) => client
-                        .set_read_position(&chat, &up_to, &credential, &state.ctx)
-                        .await
-                        .map(|_| TeamsIc3Result::ReadMarked {}),
+                    Request::MarkRead(chat, up_to) => {
+                        client.set_read_position(&chat, &up_to, &credential, &state.ctx).await?;
+                        if let Some(watch) = super::watch::current(&state.owner) {
+                            watch.read(&chat);
+                        }
+                        Ok(TeamsIc3Result::ReadMarked {})
+                    }
                     Request::Read(..) => unreachable!(),
                 }
             }
