@@ -17,5 +17,5 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - Search: trigram FTS5 over lowercased text, author and file names; `LIKE` with escaped wildcards picks candidates, `text::snippet` confirms and highlights, so results match `MemoryStore`.
 - A send left `Sending` when the process stopped reads back as `Unknown` after reopening; it is never retried on its own.
 - `enforce_retention(now)` drops messages older than `max_age`, then the oldest tenth per round until the store fits `max_bytes`, then compacts the index and returns free pages.
-- Encryption: the `sqlcipher` feature keys the file with the host's 32-byte key; a wrong key fails with `Authentication`. Without the feature, a host key is refused (`Unsupported`) rather than ignored.
+- Encryption: OS file protection for now. A host key is refused (`Unsupported`), never ignored: SQLCipher waits until the workspace's shared libsqlite3-sys (pinned to 0.39 by the whatsapp crate) can move past the SQLCipher release with a known advisory.
 - Calls hold one connection lock on the caller's thread and are short; hosts that must not block an async executor wrap them in a blocking pool.

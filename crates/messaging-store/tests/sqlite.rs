@@ -101,7 +101,6 @@ async fn a_store_from_a_newer_sdk_is_refused() {
     assert_eq!(error.code, ErrorCode::Unsupported);
 }
 
-#[cfg(not(feature = "sqlcipher"))]
 #[tokio::test]
 async fn a_key_without_sqlcipher_is_refused_not_ignored() {
     struct Key;
@@ -158,32 +157,4 @@ async fn a_failing_write_rolls_back_the_whole_batch() {
     txn.upsert_messages(&[far]).await.unwrap();
     assert_eq!(txn.commit().await.unwrap_err().code, ErrorCode::Invalid);
     assert!(store.message(&account(), &"c".into(), &"m1".into()).await.unwrap().is_none());
-}
-
-#[cfg(feature = "sqlcipher")]
-#[tokio::test]
-async fn encrypted_store_needs_the_right_key() {
-    struct Key(u8);
-    impl KeyProvider for Key {
-        fn database_key(&self) -> Result<StoreKey> {
-            Ok(StoreKey::new(vec![self.0; 32]))
-        }
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = StoreHost::new(dir.path());
-    host.key = Some(std::sync::Arc::new(Key(7)));
-    {
-        let store = SqliteStore::open(&host).unwrap();
-        assert!(store.capabilities().encrypted);
-        let mut txn = store.transaction(&account()).await.unwrap();
-        txn.upsert_messages(&[message("m1", 0, "plaintext marker")]).await.unwrap();
-        txn.commit().await.unwrap();
-    }
-    let bytes = std::fs::read(dir.path().join(messaging_store::sqlite::FILE_NAME)).unwrap();
-    assert!(!bytes.windows(9).any(|w| w == b"plaintext"), "no plaintext on disk");
-    let store = SqliteStore::open(&host).unwrap();
-    assert!(store.message(&account(), &"c".into(), &"m1".into()).await.unwrap().is_some());
-    drop(store);
-    host.key = Some(std::sync::Arc::new(Key(8)));
-    assert_eq!(SqliteStore::open(&host).err().unwrap().code, ErrorCode::Authentication);
 }

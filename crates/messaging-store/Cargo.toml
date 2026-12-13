@@ -11,8 +11,6 @@ description = "Local message store for messaging-core clients: one storage trait
 default = ["sqlite"]
 # SQLite backend (bundled SQLite with FTS5), for every platform.
 sqlite = ["dep:rusqlite", "dep:serde", "dep:serde_json", "chrono/serde"]
-# Encrypt the SQLite file with SQLCipher and the host's key. Builds OpenSSL.
-sqlcipher = ["sqlite", "rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
 async-trait = "0.1"

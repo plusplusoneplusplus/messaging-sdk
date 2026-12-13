@@ -1,5 +1,6 @@
 //! SQLite backend: one file per store, bundled SQLite (same version on every
-//! platform), WAL, trigram FTS5 for search, optional SQLCipher encryption.
+//! platform), WAL, trigram FTS5 for search. Encryption at rest comes from the
+//! OS for now (see `apply_key`).
 //!
 //! Calls run on the caller's thread and hold one connection lock; each is
 //! short. A host that must never block an async executor wraps calls in its
@@ -202,25 +203,9 @@ fn restrict_permissions(path: &std::path::Path) {
 #[cfg(not(unix))]
 fn restrict_permissions(_: &std::path::Path) {}
 
-#[cfg(feature = "sqlcipher")]
-fn apply_key(connection: &Connection, host: &StoreHost) -> Result<bool> {
-    let Some(provider) = &host.key else { return Ok(false) };
-    let key = provider.database_key()?;
-    if key.bytes().len() != 32 {
-        return Err(invalid());
-    }
-    let hex: String = key.bytes().iter().map(|b| format!("{b:02x}")).collect();
-    let hex = StoreKey::new(hex.into_bytes());
-    let literal = format!("\"x'{}'\"", std::str::from_utf8(hex.bytes()).map_err(storage)?);
-    connection.pragma_update(None, "key", &literal).map_err(storage)?;
-    // A wrong key shows up on the first read.
-    connection
-        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-        .map_err(|_| MessagingError::new(ErrorCode::Authentication))?;
-    Ok(true)
-}
-
-#[cfg(not(feature = "sqlcipher"))]
+/// SQLCipher is not built yet: the SQLite this workspace shares with the
+/// whatsapp crate (libsqlite3-sys 0.39) only pairs with a SQLCipher release
+/// that has a known vulnerability. Until it moves on, a host key is refused.
 fn apply_key(_: &Connection, host: &StoreHost) -> Result<bool> {
     // Never fall back to an unencrypted file when the host asked for a key.
     if host.key.is_some() {
