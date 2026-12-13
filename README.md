@@ -20,6 +20,22 @@ whatsapp = { git = "https://github.com/plusplusoneplusplus/messaging-sdk", tag =
 
 This repo replaces [teams-sdk](https://github.com/plusplusoneplusplus/teams-sdk) and [whatsapp-sdk](https://github.com/plusplusoneplusplus/whatsapp-sdk); both histories are kept here. `scripts/ci.sh` runs everything CI runs.
 
+## Node bindings
+
+`node/` holds the N-API bindings: the `messaging-node` crate (Teams IC3
+session, WhatsApp messaging connector) and a TypeScript wrapper over it.
+
+```sh
+cd node
+npm ci
+npm run build:native   # builds messaging-node.<triple>.node and src/native-bindings.ts
+npm test
+```
+
+An app that links several SDKs' bindings into one addon depends on the
+`messaging-node` crate as an rlib, calls `messaging_node::link()` so the
+linker keeps it, and passes its loaded module to `configureNativeAddon()`.
+
 ## License
 
 MIT
