@@ -16,16 +16,22 @@
 //! links stay untrusted. Attachment download handles
 //! ([`messaging_core::Attachment::source`]) are never stored.
 
+#[cfg(feature = "sqlite")]
+mod codec;
 pub mod conformance;
 mod host;
 mod memory;
 pub mod merge;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 mod store;
 pub mod text;
 mod types;
 
 pub use host::*;
 pub use memory::MemoryStore;
+#[cfg(feature = "sqlite")]
+pub use sqlite::SqliteStore;
 pub use store::*;
 pub use types::*;
 

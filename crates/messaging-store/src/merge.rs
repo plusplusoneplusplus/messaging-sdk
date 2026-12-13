@@ -1,6 +1,8 @@
 //! The merge rules every backend applies, so stores agree on what a write
 //! means. A backend reads the stored row, calls these, and writes the result.
 
+use crate::{Position, SyncState};
+use chrono::{DateTime, Utc};
 use messaging_core::{Body, Conversation, Message};
 
 /// Merge an incoming copy of a conversation into the stored one. Fields the
@@ -75,4 +77,16 @@ pub fn storable(message: &Message) -> Message {
         attachment.source = None;
     }
     out
+}
+
+/// After a prune: drop ranges wholly before the cutoff, start a range that
+/// crosses it at the oldest message kept, and mark history incomplete.
+pub fn trim_ranges(state: &mut SyncState, oldest_kept: Option<&Position>, before: DateTime<Utc>) {
+    state.history_complete = false;
+    state.ranges.retain(|r| r.newest.at >= before);
+    if let (Some(first), Some(oldest)) = (state.ranges.first_mut(), oldest_kept) {
+        if first.oldest.at < before {
+            first.oldest = oldest.clone();
+        }
+    }
 }

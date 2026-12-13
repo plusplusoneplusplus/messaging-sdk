@@ -216,7 +216,7 @@ impl MessageStore for MemoryStore {
             }
             removed += old.len() as u64;
             if let Some(state) = account.sync.get_mut(conversation) {
-                trim_ranges(state, thread.by_position.keys().next(), before);
+                merge::trim_ranges(state, thread.by_position.keys().next(), before);
             }
         }
         Ok(removed)
@@ -225,18 +225,6 @@ impl MessageStore for MemoryStore {
     async fn wipe(&self, account: &AccountKey) -> Result<()> {
         self.lock()?.remove(account);
         Ok(())
-    }
-}
-
-/// After a prune: drop ranges wholly before the cutoff, start a range that
-/// crosses it at the oldest message kept, and mark history incomplete.
-fn trim_ranges(state: &mut SyncState, oldest_kept: Option<&Position>, before: DateTime<Utc>) {
-    state.history_complete = false;
-    state.ranges.retain(|r| r.newest.at >= before);
-    if let (Some(first), Some(oldest)) = (state.ranges.first_mut(), oldest_kept) {
-        if first.oldest.at < before {
-            first.oldest = oldest.clone();
-        }
     }
 }
 
