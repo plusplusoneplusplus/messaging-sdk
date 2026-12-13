@@ -63,6 +63,51 @@ pub(crate) fn chat_kind(properties: &Value) -> Option<ChatKind> {
     }
 }
 
+/// A message id as IC3 uses it: the arrival time in milliseconds, as digits.
+fn numeric_id(value: Option<&str>) -> Option<u64> {
+    value
+        .filter(|s| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+}
+
+/// Fill a chat list row's summary from an IC3 conversation. Lenient: a field
+/// that is missing or does not parse stays `None` and never fails the list.
+pub(crate) fn summarize(chat: &mut Chat, row: &Value, session: &Session) {
+    chat.title = normalize::name(&row["threadProperties"]["topic"]);
+    let horizon = numeric_id(
+        row["properties"]["consumptionhorizon"]
+            .as_str()
+            .and_then(|h| h.split(';').next()),
+    );
+    chat.read_up_to = horizon.and_then(|h| MessageId::new(h.to_string()).ok());
+    let last = &row["lastMessage"];
+    let last_id = numeric_id(last["id"].as_str());
+    chat.last_activity = last["originalarrivaltime"]
+        .as_str()
+        .or_else(|| last["composetime"].as_str())
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&chrono::Utc));
+    let parsed = if last_id.is_some() {
+        normalize(last, &chat.reference, session).ok()
+    } else {
+        Some(None)
+    };
+    let me = session.account().user.as_str();
+    chat.unread = match (horizon, parsed.as_ref()) {
+        // No user message to read: an empty chat or a system event.
+        (Some(_), Some(None)) => Some(false),
+        (Some(horizon), Some(Some(message))) => Some(
+            last_id.is_some_and(|id| id > horizon)
+                && !matches!(&message.metadata.author, Some(Author::User(u)) if u.as_str().eq_ignore_ascii_case(me)),
+        ),
+        _ => None,
+    };
+    chat.last_message = parsed.flatten().map(|mut message| {
+        message.chat_kind = Some(chat.kind);
+        message
+    });
+}
+
 impl Session {
     /// Read one exact chat thread, retaining its root even when it is outside the reply page.
     pub async fn ic3_thread_history(
@@ -303,6 +348,29 @@ impl Session {
             ctx,
         )
         .await
+    }
+
+    /// Move the account's read position in one chat up to `up_to`.
+    pub async fn ic3_mark_read(
+        &self,
+        conversation: &ChatId,
+        up_to: &MessageId,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        let token = self.token(Backend::Ic3, false, ctx).await?;
+        let credential = WriteCredential {
+            token: token.secret,
+            expires_at: token.expires_at,
+            sender: Some(self.account().user.clone()),
+            display_name: None,
+        };
+        self.wait(ctx, true, async {
+            Ok(self
+                .ic3_writer()?
+                .set_read_position(conversation, up_to, &credential, ctx)
+                .await)
+        })
+        .await?
     }
 
     /// Protocol reaction. No task semantics or acknowledgment retry.

@@ -482,10 +482,17 @@ impl Session {
                 }
             };
             let id = ChatId::new(string(row, "id")?).map_err(|_| protocol())?;
-            items.push(Chat {
-                reference: self.conversation(backend, Conversation::Chat(id))?,
-                kind,
-            });
+            let mut chat = Chat::new(self.conversation(backend, Conversation::Chat(id))?, kind);
+            if backend == Backend::Ic3 {
+                crate::ic3::summarize(&mut chat, row, self);
+            } else {
+                chat.title = normalize::name(&row["topic"]);
+                chat.last_activity = row["lastUpdatedDateTime"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|t| t.with_timezone(&chrono::Utc));
+            }
+            items.push(chat);
         }
         Ok(Page {
             items,

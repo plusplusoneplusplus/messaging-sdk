@@ -200,6 +200,39 @@ impl Ic3Client {
         })
     }
 
+    /// Set the read position (IC3 "consumption horizon") of one chat to one
+    /// message id. Idempotent: setting the same position again is harmless.
+    pub async fn set_read_position(
+        &self,
+        conversation: &ChatId,
+        up_to: &MessageId,
+        credential: &WriteCredential,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        if up_to.as_str().len() > 20 || !up_to.as_str().bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::new(ErrorCode::InvalidTarget));
+        }
+        let mut url = self.url(&["conversations", conversation.as_str(), "properties"])?;
+        url.query_pairs_mut()
+            .append_pair("name", "consumptionhorizon");
+        let horizon = format!(
+            "{};{};{}",
+            up_to.as_str(),
+            Utc::now().timestamp_millis(),
+            up_to.as_str()
+        );
+        self.request(
+            credential,
+            Method::PUT,
+            url,
+            Some(json!({ "consumptionhorizon": horizon })),
+            HeaderMap::new(),
+            ctx,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Set one exact protocol reaction. The caller chooses its meaning and retry policy.
     pub async fn set_reaction(
         &self,

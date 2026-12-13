@@ -31,7 +31,7 @@ Callers own credential-source policy. `azure_cli` adapts auth to the Teams token
 | Reactions | Channel Like | Unsupported | Exact-id emotions route and caller-selected key |
 | Notifications | Unsupported | Unsupported | Trouter hints |
 
-The `client` feature adds `TeamsMessagingClient`, the messaging-core adapter. Conversation ids are `chat/<chat>`, `channel/<team>/<channel>` or `thread/<team>/<channel>/<root>`, percent-encoded; `conversations` lists chats only; events are Trouter hints as `ConversationChanged` or `Reconcile`; sends follow `Routes`; only `like` reactions; attachments and chat `reply_to` are `Unsupported`.
+The `client` feature adds `TeamsMessagingClient`, the messaging-core adapter. Conversation ids are `chat/<chat>`, `channel/<team>/<channel>` or `thread/<team>/<channel>/<root>`, percent-encoded; `conversations` lists chats only, with title and last activity, and over IC3 also the read position, `unread` (newest message is someone else's and after it) and the last message; `mark_read` (chats, IC3) sets the read position (the consumption horizon); events are Trouter hints as `ConversationChanged` or `Reconcile`; sends follow `Routes`; only `like` reactions; attachments and chat `reply_to` are `Unsupported`.
 
 `oauth` signs a desktop user in through auth-sdk Microsoft OAuth with Microsoft's first-party Azure CLI public client ID (`AZURE_CLI_CLIENT_ID`) by default. `OAuthConfig::sign_in` runs the interactive flow for `Graph` or `Ic3`; `OAuthCredentials` is a `TokenProvider` pinned to one account and audience that reads the shared refresh token (one stored credential serves both resources) and never signs in by itself: a missing credential is an authentication error before any network call.
 
