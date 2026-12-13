@@ -89,3 +89,83 @@ pub trait StoreTxn: Send {
     async fn remove_outbox(&mut self, local_id: &str) -> Result<()>;
     async fn commit(self: Box<Self>) -> Result<()>;
 }
+
+/// One buffered write. Holds message text: no `Debug`.
+pub enum WriteOp {
+    Conversations(Vec<Conversation>),
+    RemoveConversation(ConversationId),
+    Messages(Vec<Message>),
+    Tombstone(ConversationId, Vec<MessageId>),
+    Sync(SyncState),
+    PutOutbox(OutboxItem),
+    RemoveOutbox(String),
+}
+
+/// Where a [`BatchTxn`] sends its writes on commit. A backend applies the
+/// whole batch atomically or not at all, using [`crate::merge`].
+pub trait BatchSink: Send + Sync + 'static {
+    fn apply(&self, account: &AccountKey, ops: Vec<WriteOp>) -> Result<()>;
+}
+
+/// A [`StoreTxn`] that validates and buffers writes, then hands them to a
+/// [`BatchSink`] on commit. Backends use it so validation lives once.
+pub struct BatchTxn<S: BatchSink> {
+    sink: S,
+    account: AccountKey,
+    ops: Vec<WriteOp>,
+}
+
+impl<S: BatchSink> BatchTxn<S> {
+    pub fn new(sink: S, account: AccountKey) -> Self {
+        Self { sink, account, ops: vec![] }
+    }
+}
+
+fn invalid() -> Result<()> {
+    Err(MessagingError::new(ErrorCode::Invalid))
+}
+
+#[async_trait]
+impl<S: BatchSink> StoreTxn for BatchTxn<S> {
+    async fn upsert_conversations(&mut self, rows: &[Conversation]) -> Result<()> {
+        self.ops.push(WriteOp::Conversations(rows.to_vec()));
+        Ok(())
+    }
+    async fn remove_conversation(&mut self, id: &ConversationId) -> Result<()> {
+        self.ops.push(WriteOp::RemoveConversation(id.clone()));
+        Ok(())
+    }
+    async fn upsert_messages(&mut self, rows: &[Message]) -> Result<()> {
+        if rows.iter().any(|m| m.sent_at.is_none()) {
+            return invalid();
+        }
+        self.ops.push(WriteOp::Messages(rows.to_vec()));
+        Ok(())
+    }
+    async fn tombstone(&mut self, conversation: &ConversationId, ids: &[MessageId]) -> Result<()> {
+        self.ops.push(WriteOp::Tombstone(conversation.clone(), ids.to_vec()));
+        Ok(())
+    }
+    async fn set_sync_state(&mut self, state: &SyncState) -> Result<()> {
+        self.ops.push(WriteOp::Sync(state.clone()));
+        Ok(())
+    }
+    async fn put_outbox(&mut self, item: &OutboxItem) -> Result<()> {
+        if item.local_id.is_empty() {
+            return invalid();
+        }
+        self.ops.push(WriteOp::PutOutbox(item.clone()));
+        Ok(())
+    }
+    async fn remove_outbox(&mut self, local_id: &str) -> Result<()> {
+        self.ops.push(WriteOp::RemoveOutbox(local_id.to_owned()));
+        Ok(())
+    }
+    async fn commit(self: Box<Self>) -> Result<()> {
+        let BatchTxn { sink, account, ops } = *self;
+        if ops.is_empty() {
+            return Ok(());
+        }
+        sink.apply(&account, ops)
+    }
+}

@@ -61,7 +61,7 @@ impl MessageStore for MemoryStore {
     }
 
     async fn transaction(&self, account: &AccountKey) -> Result<Box<dyn StoreTxn>> {
-        Ok(Box::new(MemoryTxn { store: self.clone(), account: account.clone(), ops: vec![] }))
+        Ok(Box::new(BatchTxn::new(self.clone(), account.clone())))
     }
 
     async fn conversation(
@@ -183,7 +183,7 @@ impl MessageStore for MemoryStore {
                     .chain(message.author_name.as_deref())
                     .chain(message.attachments.iter().filter_map(|a| a.name.as_deref()));
                 for field in fields {
-                    if let Some(hit) = snippet(field, &needle) {
+                    if let Some(hit) = text::snippet(field, &needle) {
                         hits.push(SearchHit {
                             conversation: conversation.clone(),
                             position: position.clone(),
@@ -240,77 +240,10 @@ fn trim_ranges(state: &mut SyncState, oldest_kept: Option<&Position>, before: Da
     }
 }
 
-/// The text around the first case-insensitive match of `needle`, with the
-/// match's character span inside it.
-fn snippet(text: &str, needle: &[char]) -> Option<(String, (usize, usize))> {
-    const CONTEXT: usize = 40;
-    let chars: Vec<char> = text.chars().collect();
-    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
-    let start = (0..chars.len()).find(|&i| {
-        i + needle.len() <= chars.len() && needle.iter().zip(&chars[i..]).all(|(n, c)| same(*n, *c))
-    })?;
-    let from = start.saturating_sub(CONTEXT);
-    let to = (start + needle.len() + CONTEXT).min(chars.len());
-    let snippet: String = chars[from..to].iter().collect();
-    Some((snippet, (start - from, start - from + needle.len())))
-}
-
-enum Op {
-    Conversations(Vec<Conversation>),
-    RemoveConversation(ConversationId),
-    Messages(Vec<Message>),
-    Tombstone(ConversationId, Vec<MessageId>),
-    Sync(SyncState),
-    PutOutbox(OutboxItem),
-    RemoveOutbox(String),
-}
-
-struct MemoryTxn {
-    store: MemoryStore,
-    account: AccountKey,
-    ops: Vec<Op>,
-}
-
-#[async_trait]
-impl StoreTxn for MemoryTxn {
-    async fn upsert_conversations(&mut self, rows: &[Conversation]) -> Result<()> {
-        self.ops.push(Op::Conversations(rows.to_vec()));
-        Ok(())
-    }
-    async fn remove_conversation(&mut self, id: &ConversationId) -> Result<()> {
-        self.ops.push(Op::RemoveConversation(id.clone()));
-        Ok(())
-    }
-    async fn upsert_messages(&mut self, rows: &[Message]) -> Result<()> {
-        if rows.iter().any(|m| m.sent_at.is_none()) {
-            return invalid();
-        }
-        self.ops.push(Op::Messages(rows.to_vec()));
-        Ok(())
-    }
-    async fn tombstone(&mut self, conversation: &ConversationId, ids: &[MessageId]) -> Result<()> {
-        self.ops.push(Op::Tombstone(conversation.clone(), ids.to_vec()));
-        Ok(())
-    }
-    async fn set_sync_state(&mut self, state: &SyncState) -> Result<()> {
-        self.ops.push(Op::Sync(state.clone()));
-        Ok(())
-    }
-    async fn put_outbox(&mut self, item: &OutboxItem) -> Result<()> {
-        if item.local_id.is_empty() {
-            return invalid();
-        }
-        self.ops.push(Op::PutOutbox(item.clone()));
-        Ok(())
-    }
-    async fn remove_outbox(&mut self, local_id: &str) -> Result<()> {
-        self.ops.push(Op::RemoveOutbox(local_id.to_owned()));
-        Ok(())
-    }
-    async fn commit(self: Box<Self>) -> Result<()> {
-        let MemoryTxn { store, account, ops } = *self;
-        let mut data = store.lock()?;
-        let data = data.entry(account).or_default();
+impl BatchSink for MemoryStore {
+    fn apply(&self, account: &AccountKey, ops: Vec<WriteOp>) -> Result<()> {
+        let mut data = self.lock()?;
+        let data = data.entry(account.clone()).or_default();
         for op in ops {
             apply(data, op);
         }
@@ -318,20 +251,20 @@ impl StoreTxn for MemoryTxn {
     }
 }
 
-fn apply(data: &mut AccountData, op: Op) {
+fn apply(data: &mut AccountData, op: WriteOp) {
     match op {
-        Op::Conversations(rows) => {
+        WriteOp::Conversations(rows) => {
             for row in rows {
                 let merged = merge::conversation(data.conversations.get(&row.id), &row);
                 data.conversations.insert(row.id.clone(), merged);
             }
         }
-        Op::RemoveConversation(id) => {
+        WriteOp::RemoveConversation(id) => {
             data.conversations.remove(&id);
             data.messages.remove(&id);
             data.sync.remove(&id);
         }
-        Op::Messages(rows) => {
+        WriteOp::Messages(rows) => {
             for row in rows {
                 let thread = data.messages.entry(row.conversation.clone()).or_default();
                 let stored_at = thread.positions.get(&row.id).cloned();
@@ -345,7 +278,7 @@ fn apply(data: &mut AccountData, op: Op) {
                 thread.by_position.insert(position, merged);
             }
         }
-        Op::Tombstone(conversation, ids) => {
+        WriteOp::Tombstone(conversation, ids) => {
             let thread = data.messages.entry(conversation).or_default();
             for id in ids {
                 if let Some(position) = thread.positions.get(&id) {
@@ -356,15 +289,15 @@ fn apply(data: &mut AccountData, op: Op) {
                 thread.tombstones.insert(id);
             }
         }
-        Op::Sync(state) => {
+        WriteOp::Sync(state) => {
             data.sync.insert(state.conversation.clone(), state);
         }
-        Op::PutOutbox(item) => {
+        WriteOp::PutOutbox(item) => {
             data.outbox.retain(|o| o.local_id != item.local_id);
             data.outbox.push(item);
             data.outbox
                 .sort_by(|a, b| (a.created_at, &a.local_id).cmp(&(b.created_at, &b.local_id)));
         }
-        Op::RemoveOutbox(local_id) => data.outbox.retain(|o| o.local_id != local_id),
+        WriteOp::RemoveOutbox(local_id) => data.outbox.retain(|o| o.local_id != local_id),
     }
 }

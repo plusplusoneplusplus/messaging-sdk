@@ -21,6 +21,7 @@ mod host;
 mod memory;
 pub mod merge;
 mod store;
+pub mod text;
 mod types;
 
 pub use host::*;
