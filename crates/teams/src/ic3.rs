@@ -350,6 +350,97 @@ impl Session {
         .await
     }
 
+    async fn ic3_credential(&self, ctx: &OperationContext) -> Result<WriteCredential> {
+        let token = self.token(Backend::Ic3, false, ctx).await?;
+        Ok(WriteCredential {
+            token: token.secret,
+            expires_at: token.expires_at,
+            sender: Some(self.account().user.clone()),
+            display_name: None,
+        })
+    }
+
+    /// Send to any chat the account is in. The caller is the account's own
+    /// user: no recipient policy here (contrast [`Session::send`]).
+    pub async fn ic3_send_to_chat(
+        &self,
+        chat: &ChatId,
+        body: MessageBody,
+        ctx: &OperationContext,
+    ) -> Result<MessageRef> {
+        self.ic3_send_message(
+            &MessageTarget {
+                conversation_id: chat.clone(),
+                thread_root_id: None,
+            },
+            body,
+            ctx,
+        )
+        .await
+    }
+
+    /// Edit one of the account's own chat messages.
+    pub async fn ic3_edit(
+        &self,
+        chat: &ChatId,
+        message: &MessageId,
+        body: MessageBody,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        let credential = self.ic3_credential(ctx).await?;
+        self.wait(ctx, true, async {
+            Ok(self
+                .ic3_writer()?
+                .edit_message(chat, message, body, &credential, ctx)
+                .await)
+        })
+        .await?
+    }
+
+    /// Delete one of the account's own chat messages.
+    pub async fn ic3_delete(
+        &self,
+        chat: &ChatId,
+        message: &MessageId,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        let credential = self.ic3_credential(ctx).await?;
+        self.wait(ctx, true, async {
+            Ok(self
+                .ic3_writer()?
+                .delete_message(chat, message, &credential, ctx)
+                .await)
+        })
+        .await?
+    }
+
+    /// Remove the account's reaction from one message.
+    pub async fn ic3_remove_reaction(
+        &self,
+        chat: &ChatId,
+        message: &MessageId,
+        reaction: &ReactionKey,
+        ctx: &OperationContext,
+    ) -> Result<()> {
+        let credential = self.ic3_credential(ctx).await?;
+        self.wait(ctx, true, async {
+            Ok(self
+                .ic3_writer()?
+                .remove_reaction(chat, message, reaction, &credential, ctx)
+                .await)
+        })
+        .await?
+    }
+
+    /// Show the account as typing in one chat for a few seconds.
+    pub async fn ic3_typing(&self, chat: &ChatId, ctx: &OperationContext) -> Result<()> {
+        let credential = self.ic3_credential(ctx).await?;
+        self.wait(ctx, true, async {
+            Ok(self.ic3_writer()?.send_typing(chat, &credential, ctx).await)
+        })
+        .await?
+    }
+
     /// Move the account's read position in one chat up to `up_to`.
     pub async fn ic3_mark_read(
         &self,

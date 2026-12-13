@@ -35,11 +35,16 @@ struct Mock {
     replies: Mutex<VecDeque<(u16, Value)>>,
     urls: Mutex<Vec<String>>,
     writes: Mutex<Vec<(String, Value)>>,
+    methods: Mutex<Vec<String>>,
 }
 #[async_trait]
 impl HttpTransport for Mock {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse> {
         self.urls.lock().unwrap().push(request.url.to_string());
+        self.methods
+            .lock()
+            .unwrap()
+            .push(request.method.to_string());
         if let Some(body) = &request.body {
             self.writes.lock().unwrap().push((
                 request.method.to_string(),
@@ -393,4 +398,131 @@ async fn uncertain_writes_are_reported_and_never_marked_retryable() {
     assert!(!error.retryable);
     let caps = client.capabilities();
     assert!(caps.history && caps.send && caps.change_hints && !caps.live_messages);
+}
+
+fn path_and_query(url: &str) -> String {
+    let url = url::Url::parse(url).unwrap();
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .unwrap()
+        .into_owned();
+    match url.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    }
+}
+
+#[tokio::test]
+async fn ic3_clients_write_to_chats_directly() {
+    let ok = || (200, json!({}));
+    let (ic3, mock) = ic3_client(vec![
+        (200, json!({"OriginalArrivalTime": "1700000000900"})),
+        ok(),
+        ok(),
+        ok(),
+        ok(),
+        ok(),
+    ]);
+    let caps = ic3.capabilities();
+    assert!(caps.send && caps.edit && caps.delete && caps.react && caps.typing);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let sent = ic3.send(&chat, Draft::text("hi")).await.unwrap();
+    assert_eq!(sent.as_str(), "1700000000900");
+    let id = messaging_core::MessageId::new("1700000000900");
+    ic3.edit(&chat, &id, Draft::text("hi <there>"))
+        .await
+        .unwrap();
+    ic3.react(&chat, &id, Some("heart")).await.unwrap();
+    ic3.remove_reaction(&chat, &id, "heart").await.unwrap();
+    ic3.set_typing(&chat).await.unwrap();
+    ic3.delete(&chat, &id).await.unwrap();
+
+    let base = "/api/chatsvc/emea/v1/users/ME/conversations/19:b@thread.v2";
+    let urls: Vec<_> = mock
+        .urls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| path_and_query(u))
+        .collect();
+    let methods = mock.methods.lock().unwrap().clone();
+    let expected = [
+        ("POST", format!("{base}/messages")),
+        ("PUT", format!("{base}/messages/1700000000900")),
+        (
+            "PUT",
+            format!("{base}/messages/1700000000900/properties?name=emotions"),
+        ),
+        (
+            "DELETE",
+            format!("{base}/messages/1700000000900/properties?name=emotions"),
+        ),
+        ("POST", format!("{base}/messages")),
+        (
+            "DELETE",
+            format!("{base}/messages/1700000000900?behavior=softDelete"),
+        ),
+    ];
+    assert_eq!(urls.len(), expected.len());
+    for ((method, url), (want_method, want_url)) in methods.iter().zip(&urls).zip(&expected) {
+        assert_eq!(
+            (method.as_str(), url.as_str()),
+            (*want_method, want_url.as_str())
+        );
+    }
+    let writes = mock.writes.lock().unwrap().clone();
+    assert_eq!(writes.len(), 5, "the soft delete has no body");
+    assert_eq!(writes[1].1["content"], "hi &lt;there&gt;");
+    assert_eq!(writes[1].1["id"], "1700000000900");
+    assert_eq!(writes[2].1["emotions"]["key"], "heart");
+    assert_eq!(writes[3].1, json!({"emotions": {"key": "heart"}}));
+    assert_eq!(writes[4].1["messagetype"], "Control/Typing");
+}
+
+#[tokio::test]
+async fn ic3_writes_reject_bad_targets_without_requests() {
+    let (ic3, mock) = ic3_client(vec![]);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let channel = encode(&Conversation::Channel {
+        team: TeamId::new("team").unwrap(),
+        channel: ChannelId::new("19:x@thread.tacv2").unwrap(),
+    });
+    let id = messaging_core::MessageId::new("1700000000900");
+    let code = |r: messaging_core::Result<()>| r.unwrap_err().code;
+    // Teams keeps several reactions per person: removal needs the key.
+    assert_eq!(
+        code(ic3.react(&chat, &id, None).await),
+        CoreCode::Unsupported
+    );
+    assert_eq!(
+        code(ic3.react(&chat, &id, Some("no spaces")).await),
+        CoreCode::Invalid
+    );
+    assert_eq!(
+        code(ic3.edit(&channel, &id, Draft::text("x")).await),
+        CoreCode::Unsupported
+    );
+    assert_eq!(
+        code(ic3.delete(&chat, &"abc".into()).await),
+        CoreCode::Invalid
+    );
+    assert_eq!(code(ic3.set_typing(&channel).await), CoreCode::Unsupported);
+    let mut reply = Draft::text("x");
+    reply.reply_to = Some(id.clone());
+    assert_eq!(
+        code(ic3.edit(&chat, &id, reply).await),
+        CoreCode::Unsupported
+    );
+    assert!(mock.urls.lock().unwrap().is_empty());
+
+    // A Graph-backed client does not write to chats through IC3.
+    let (graph, mock) = client(vec![]);
+    let caps = graph.capabilities();
+    assert!(!caps.edit && !caps.delete && !caps.typing);
+    assert_eq!(code(graph.delete(&chat, &id).await), CoreCode::Unsupported);
+    assert_eq!(
+        code(graph.react(&chat, &id, Some("heart")).await),
+        CoreCode::Unsupported
+    );
+    assert!(mock.urls.lock().unwrap().is_empty());
 }
