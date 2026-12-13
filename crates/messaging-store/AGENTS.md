@@ -7,7 +7,7 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - Every backend runs `conformance::run` in its tests. A new rule gets a conformance check first.
 - The host owns location, key and retention (`StoreHost`, `KeyProvider`, `Retention`, default 90 days or 1 GiB). The crate never picks a directory or stores a key.
 - Message text and keys have no `Debug` and are never logged. No tokens are stored.
-- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Planned: the sync engine, offline send queue, search in the core model and Node bindings.
+- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Planned: offline send queue, search in the core model and Node bindings.
 
 ## SqliteStore
 
@@ -19,3 +19,11 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - `enforce_retention(now)` drops messages older than `max_age`, then the oldest tenth per round until the store fits `max_bytes`, then compacts the index and returns free pages.
 - Encryption: OS file protection for now. A host key is refused (`Unsupported`), never ignored: SQLCipher waits until the workspace's shared libsqlite3-sys (pinned to 0.39 by the whatsapp crate) can move past the SQLCipher release with a known advisory.
 - Calls hold one connection lock on the caller's thread and are short; hosts that must not block an async executor wrap them in a blocking pool.
+
+## SyncEngine
+
+- The only writer to a store. Hosts start the event stream first, call `sync_once`, feed every event to `apply_event`, call `sync_once` again on a timer, after `Reconcile` and on wake, and `backfill` when the user scrolls past what is held.
+- `SyncState.ranges` are runs held without gaps. A newest-first walk joins the top range only when it reaches a held message; otherwise it leaves a recorded gap. `merge_ranges` merges overlapping runs only. Reaching the start of history marks it complete.
+- Live `MessageAdded` extends the top range only for conversations synced since the last reconcile; `ConversationChanged` and `Reconcile` stop that and mark conversations stale, so a missed message is never bridged over.
+- Network cursors are not stored: backfill continues a walk within one engine, and after a restart pages from the newest again (held messages merge).
+- Messages without a sent time get the time they were seen. Authentication and permission errors stop `sync_once`; other per-conversation errors leave it stale for the next run.
