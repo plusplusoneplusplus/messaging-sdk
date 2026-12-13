@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The CI gate for this workspace: formatting, clippy and tests for every
 # crate, plus the teams crate's feature sets (default, none, cli only,
-# graph only) and both client adapters. Run it from the repo root.
+# graph only), both client adapters and the N-API bindings' Rust tests
+# (node/). The bindings' Node tests run in scripts/ci-node.sh. Run it from the
+# repo root.
 set -euo pipefail
 
 step() { echo "::endgroup::"; echo "::group::$*"; }

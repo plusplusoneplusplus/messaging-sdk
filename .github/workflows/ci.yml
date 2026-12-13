@@ -38,6 +38,12 @@ jobs:
       - name: Check, lint and test
         shell: bash
         run: scripts/ci.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Node bindings
+        shell: bash
+        run: scripts/ci-node.sh
 
   audit:
     runs-on: ubuntu-latest

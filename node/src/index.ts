@@ -1,0 +1,24 @@
+/**
+ * Node bindings for messaging-sdk: the Teams IC3 session and the WhatsApp
+ * messaging connector.
+ *
+ * The native code is the `messaging-node` crate in this folder. A host addon
+ * that links it hands its module over with {@link configureNativeAddon};
+ * otherwise the standalone binary from `npm run build:native` is used.
+ */
+
+export { configureNativeAddon, NativeAddonLoadError, nativeBinaryName, nativeTriple } from './loader';
+export type { NativeAddon } from './loader';
+export { loadNativeMessaging, MessagingError, WhatsAppConnector } from './messaging';
+export type {
+    ConnectorStatus, MessagingConnector, MessagingConnectorOptions, MessagingRequestOptions,
+    MessagingSendOptions, MessagingMention, MessagingTarget, MessagingOutboundMedia,
+    MessagingInboundMessage, MessagingInboundImage, ImageDownloadOptions,
+    MessagingPairingChallenge, MessagingWhatsAppMetadata, MessagingErrorCode, MessagingDelivery, WhatsAppConnectorOptions,
+} from './messaging';
+export { decodeNativeTeamsError, loadNativeTeams, NativeTeamsError, TeamsIc3Session } from './teams';
+export type {
+    NativeTeamsDelivery, NativeTeamsErrorCode, TeamsIc3Account, TeamsIc3SessionOptions,
+    TeamsIc3Credential, TeamsIc3CredentialProvider, TeamsIc3Request, TeamsIc3Result,
+    TeamsIc3Chat, TeamsIc3Cursor, TeamsIc3Message, TeamsIc3Page,
+} from './teams';
