@@ -174,6 +174,19 @@ export interface TeamsIc3Account {
   userId: string
 }
 
+/** A shared file or an inline image. Names and links are untrusted provider text. */
+export interface TeamsIc3Attachment {
+  /** `image` or `file`. */
+  kind: string
+  name?: string
+  /** Lower-case file extension Teams reports. */
+  fileType?: string
+  /** HTTPS link that opens the file in Teams, OneDrive or SharePoint. */
+  url?: string
+  /** Media-service object id of an inline image. */
+  objectId?: string
+}
+
 export interface TeamsIc3Chat {
   chatId: string
   kind: string
@@ -249,6 +262,10 @@ export interface TeamsIc3Message {
   untrustedHtml?: string
   htmlTruncated: boolean
   mentionedUserIds?: Array<string>
+  /** Shared files and inline images (metadata only). */
+  attachments: Array<TeamsIc3Attachment>
+  /** Reactions and who added them; absent when unknown. */
+  reactions?: Array<TeamsIc3Reaction>
 }
 
 /** One notification to show, replacing any earlier one for the same chat. */
@@ -272,6 +289,11 @@ export interface TeamsIc3NotifyPolicy {
   groups?: string
   /** Keep counting unread messages but notify nothing. */
   doNotDisturb?: boolean
+}
+
+export interface TeamsIc3Reaction {
+  key: string
+  userIds: Array<string>
 }
 
 export type TeamsIc3Request =

@@ -642,6 +642,15 @@ pub(crate) fn normalize(
         reference,
     )?;
     if let Some(detail) = &mut detail {
+        if !detail.metadata.deleted {
+            let mut attachments = crate::content::files(properties);
+            if let Some(html) = raw["content"].as_str().filter(|_| kind == "RichText/Html") {
+                attachments.extend(crate::content::inline_images(html));
+            }
+            attachments.truncate(50);
+            detail.attachments = attachments;
+            detail.reactions = crate::content::reactions(properties);
+        }
         detail.root_message_id = match raw.get("rootMessageId").filter(|value| !value.is_null()) {
             None => None,
             Some(value) => {

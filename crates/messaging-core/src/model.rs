@@ -196,6 +196,9 @@ pub struct Attachment {
     pub name: Option<String>,
     pub mime_type: Option<String>,
     pub size: Option<u64>,
+    /// HTTPS link that opens the item in the network's own app or site, when
+    /// the network gives one. Untrusted provider text.
+    pub link: Option<String>,
     pub source: Option<Arc<dyn AttachmentSource>>,
 }
 

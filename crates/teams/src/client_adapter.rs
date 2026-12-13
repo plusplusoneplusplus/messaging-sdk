@@ -18,9 +18,10 @@ use crate::{
     UserId as TeamsUserId,
 };
 use messaging_core::{
-    async_trait, Account, Author, Body, Capabilities, Conversation, ConversationId,
-    ConversationKind, Cursor, Delivery, Draft, ErrorCode, Event, EventStream, Mention, Message,
-    MessageId, MessagingClient, MessagingError, Page, Participant, ReconcileReason, Result, UserId,
+    async_trait, Account, Attachment, AttachmentKind, Author, Body, Capabilities, Conversation,
+    ConversationId, ConversationKind, Cursor, Delivery, Draft, ErrorCode, Event, EventStream,
+    Mention, Message, MessageId, MessagingClient, MessagingError, Page, Participant, Reaction,
+    ReconcileReason, Result, UserId,
 };
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use std::time::Duration;
@@ -205,6 +206,34 @@ pub fn to_message(detail: MessageDetail, conversation: &ConversationId, me: &str
         .root_message_id
         .filter(|root| root.as_str() != id)
         .map(|root| MessageId::new(root.as_str()));
+    out.attachments = detail
+        .attachments
+        .into_iter()
+        .map(|a| Attachment {
+            kind: match a.kind {
+                crate::content::AttachmentKind::Image => AttachmentKind::Image,
+                crate::content::AttachmentKind::File => AttachmentKind::File,
+            },
+            mime_type: None,
+            size: None,
+            link: a.url.map(String::from),
+            name: a.name,
+            source: None,
+        })
+        .collect();
+    out.reactions = detail.reactions.map(|reactions| {
+        reactions
+            .into_iter()
+            .map(|r| Reaction {
+                key: r.key,
+                users: r
+                    .users
+                    .into_iter()
+                    .map(|u| UserId::new(u.as_str()))
+                    .collect(),
+            })
+            .collect()
+    });
     out
 }
 

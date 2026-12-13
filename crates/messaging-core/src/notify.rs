@@ -513,6 +513,7 @@ mod tests {
             name: None,
             mime_type: None,
             size: None,
+            link: None,
             source: None,
         });
         assert_eq!(preview(&image), "[Image]");

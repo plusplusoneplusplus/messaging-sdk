@@ -526,3 +526,66 @@ async fn ic3_writes_reject_bad_targets_without_requests() {
     );
     assert!(mock.urls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn ic3_messages_carry_files_inline_images_and_who_reacted() {
+    let mut message = ic3_message("19:b@thread.v2", "1700000000900", "other", "RichText/Html");
+    message["content"] = json!(
+        "<p>see</p><img itemtype=\"http://schema.skype.com/AMSImage\" alt=\"chart.png\" \
+         src=\"https://eu-api.asm.skype.com/v1/objects/0-weu-d1-abc/views/imgo\" itemid=\"0-weu-d1-abc\">"
+    );
+    message["properties"]["files"] = json!(json!([
+        {"fileName": "Plan.docx", "fileType": "docx",
+         "fileInfo": {"shareUrl": "https://contoso.sharepoint.com/plan"}},
+        {"fileName": "unsafe.txt", "fileInfo": {"shareUrl": "http://example.com/x"}}
+    ])
+    .to_string());
+    message["properties"]["emotions"] = json!([
+        {"key": "like", "users": [
+            {"mri": "8:orgid:00000000-0000-0000-0000-0000000000aa", "time": 1},
+            {"mri": "8:orgid:00000000-0000-0000-0000-0000000000aa", "time": 2}
+        ]}
+    ]);
+    let (client, _) = ic3_client(vec![
+        (
+            200,
+            json!({"id": "19:b@thread.v2",
+                   "threadProperties": {"threadType": "chat", "productThreadType": "Chat"}}),
+        ),
+        (200, json!({"messages": [message]})),
+    ]);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let page = client.messages(&chat, None).await.unwrap();
+    let message = &page.items[0];
+
+    let files: Vec<_> = message
+        .attachments
+        .iter()
+        .map(|a| (a.kind, a.name.clone(), a.link.clone()))
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            (
+                messaging_core::AttachmentKind::File,
+                Some("Plan.docx".to_owned()),
+                Some("https://contoso.sharepoint.com/plan".to_owned())
+            ),
+            // Plain-HTTP links are dropped; the file itself stays.
+            (
+                messaging_core::AttachmentKind::File,
+                Some("unsafe.txt".to_owned()),
+                None
+            ),
+            (
+                messaging_core::AttachmentKind::Image,
+                Some("chart.png".to_owned()),
+                Some("https://eu-api.asm.skype.com/v1/objects/0-weu-d1-abc/views/imgo".to_owned())
+            ),
+        ]
+    );
+    let reactions = message.reactions.as_ref().unwrap();
+    assert_eq!(reactions.len(), 1);
+    assert_eq!(reactions[0].key, "like");
+    assert_eq!(reactions[0].users.len(), 1);
+}
