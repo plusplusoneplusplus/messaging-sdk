@@ -19,6 +19,8 @@ pub struct Capabilities {
     pub mark_read: bool,
     pub typing: bool,
     pub create_group: bool,
+    /// Add and remove group members.
+    pub manage_members: bool,
     pub presence: bool,
     pub search: bool,
     /// Live events with full messages, not only change hints.
@@ -101,6 +103,23 @@ pub trait MessagingClient: Send + Sync {
     }
 
     async fn create_group(&self, _title: &str, _members: &[UserId]) -> Result<ConversationId> {
+        unsupported()
+    }
+
+    /// Add people to a group. Returns the ones the network refused.
+    async fn add_members(
+        &self,
+        _conversation: &ConversationId,
+        _members: &[UserId],
+    ) -> Result<Vec<UserId>> {
+        unsupported()
+    }
+    /// Remove people from a group. Returns the ones the network refused.
+    async fn remove_members(
+        &self,
+        _conversation: &ConversationId,
+        _members: &[UserId],
+    ) -> Result<Vec<UserId>> {
         unsupported()
     }
 

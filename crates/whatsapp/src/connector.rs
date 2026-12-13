@@ -489,6 +489,127 @@ impl WhatsAppConnector {
         Ok(())
     }
 
+    /// Replace the text of one of this account's own messages.
+    pub async fn edit(
+        &self,
+        chat_jid: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<(), WhatsAppError> {
+        if message_id.is_empty() {
+            return Err(WhatsAppError::Invalid);
+        }
+        let to = parse_jid(chat_jid)?;
+        let (client, run) = self.connection().await?;
+        bounded(
+            &run.cancel,
+            WRITE_TIMEOUT,
+            WhatsAppError::Send,
+            client.edit_message(to, message_id, wa::Message::text(text)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Delete one of this account's own messages for everyone.
+    pub async fn revoke(&self, chat_jid: &str, message_id: &str) -> Result<(), WhatsAppError> {
+        if message_id.is_empty() {
+            return Err(WhatsAppError::Invalid);
+        }
+        let to = parse_jid(chat_jid)?;
+        let (client, run) = self.connection().await?;
+        bounded(
+            &run.cancel,
+            WRITE_TIMEOUT,
+            WhatsAppError::Send,
+            client.revoke_message(to, message_id, whatsapp_rust::send::RevokeType::Sender),
+        )
+        .await
+    }
+
+    /// Send a read receipt for one message. In a group the sender must be a
+    /// message this connector saw: WhatsApp needs it on the receipt.
+    pub async fn mark_read(&self, chat_jid: &str, message_id: &str) -> Result<(), WhatsAppError> {
+        if message_id.is_empty() {
+            return Err(WhatsAppError::Invalid);
+        }
+        let chat = parse_jid(chat_jid)?;
+        let (client, run) = self.connection().await?;
+        let sender = if chat_jid.ends_with("@g.us") {
+            let state = run.state.lock().unwrap();
+            let cached = state
+                .recent
+                .iter()
+                .find(|m| m.chat == chat_jid && m.id == message_id)
+                .ok_or(WhatsAppError::Invalid)?;
+            Some(parse_jid(&cached.sender)?)
+        } else {
+            None
+        };
+        bounded(
+            &run.cancel,
+            Duration::from_secs(5),
+            WhatsAppError::Send,
+            client.mark_as_read(&chat, sender.as_ref(), &[message_id]),
+        )
+        .await
+    }
+
+    /// Show this account as typing in one chat (WhatsApp clears it after a few seconds).
+    pub async fn typing(&self, chat_jid: &str) -> Result<(), WhatsAppError> {
+        let to = parse_jid(chat_jid)?;
+        let (client, run) = self.connection().await?;
+        bounded(
+            &run.cancel,
+            Duration::from_secs(5),
+            WhatsAppError::Send,
+            client.chatstate().send_composing(&to),
+        )
+        .await
+    }
+
+    /// Add people to a group. Returns the JIDs WhatsApp refused (privacy
+    /// settings, not on WhatsApp, ...).
+    pub async fn add_members(
+        &self,
+        group_jid: &str,
+        members: &[String],
+    ) -> Result<Vec<String>, WhatsAppError> {
+        self.change_members(group_jid, members, true).await
+    }
+
+    /// Remove people from a group. Returns the JIDs WhatsApp refused.
+    pub async fn remove_members(
+        &self,
+        group_jid: &str,
+        members: &[String],
+    ) -> Result<Vec<String>, WhatsAppError> {
+        self.change_members(group_jid, members, false).await
+    }
+
+    async fn change_members(
+        &self,
+        group_jid: &str,
+        members: &[String],
+        add: bool,
+    ) -> Result<Vec<String>, WhatsAppError> {
+        if !group_jid.ends_with("@g.us") || members.is_empty() {
+            return Err(WhatsAppError::Invalid);
+        }
+        let group = parse_jid(group_jid)?;
+        let members = members.iter().map(|m| parse_jid(m)).collect::<Result<Vec<_>, _>>()?;
+        let (client, run) = self.connection().await?;
+        let results = bounded(&run.cancel, WRITE_TIMEOUT, WhatsAppError::Send, async {
+            if add {
+                client.groups().add_participants(group, &members).await
+            } else {
+                client.groups().remove_participants(group, &members).await
+            }
+        })
+        .await?;
+        Ok(results.into_iter().filter(|r| !r.is_ok()).map(|r| r.jid.to_string()).collect())
+    }
+
     pub async fn list_groups(&self) -> Result<Vec<WhatsAppGroup>, WhatsAppError> {
         let (client, run) = self.connection().await?;
         let groups = bounded(&run.cancel, WRITE_TIMEOUT, WhatsAppError::Groups, async {
@@ -521,14 +642,33 @@ impl WhatsAppConnector {
     }
 
     pub async fn create_group(&self, name: &str) -> Result<String, WhatsAppError> {
+        self.create_group_with(name, &[]).await
+    }
+
+    /// Create a group with members. WhatsApp may leave out members whose
+    /// privacy settings refuse being added; check the group's participants.
+    pub async fn create_group_with(
+        &self,
+        name: &str,
+        members: &[String],
+    ) -> Result<String, WhatsAppError> {
         if name.trim().is_empty() {
             return Err(WhatsAppError::Invalid);
         }
+        let participants = members
+            .iter()
+            .map(|m| {
+                parse_jid(m).map(whatsapp_rust::wacore::iq::groups::GroupParticipantOptions::new)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let (client, run) = self.connection().await?;
         run.status(ConnectorStatus::CreatingGroup);
         let _restore = GroupStatusGuard(run.clone());
         let result = bounded(&run.cancel, WRITE_TIMEOUT, WhatsAppError::Send, async {
-            client.groups().create_group(GroupCreateOptions::new(name)).await
+            client
+                .groups()
+                .create_group(GroupCreateOptions::new(name).with_participants(participants))
+                .await
         })
         .await?;
         Ok(result.metadata.id.to_string())
