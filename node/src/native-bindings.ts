@@ -242,6 +242,8 @@ export interface TeamsIc3Message {
   deleted: boolean
   authorKind: string
   authorId?: string
+  /** Sender's display name, when IC3 includes it. Untrusted provider text. */
+  senderName?: string
   text: string
   textTruncated: boolean
   untrustedHtml?: string

@@ -21,4 +21,5 @@ export type {
     NativeTeamsDelivery, NativeTeamsErrorCode, TeamsIc3Account, TeamsIc3SessionOptions,
     TeamsIc3Credential, TeamsIc3CredentialProvider, TeamsIc3Request, TeamsIc3Result,
     TeamsIc3Chat, TeamsIc3Cursor, TeamsIc3Message, TeamsIc3Page,
+    TeamsIc3LiveEvent, TeamsIc3Notification, TeamsIc3NotifyPolicy, TeamsIc3WatchOptions,
 } from './teams';
