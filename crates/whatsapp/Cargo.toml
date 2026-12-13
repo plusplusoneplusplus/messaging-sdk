@@ -7,8 +7,13 @@ repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
 publish = false
 description = "Standalone WhatsApp connector backed by whatsapp-rust"
 
+[features]
+# The messaging-core adapter (WhatsAppClient).
+client = ["dep:messaging-core"]
+
 [dependencies]
 messaging-connector = { path = "../messaging-connector" }
+messaging-core = { path = "../messaging-core", optional = true }
 whatsapp-rust = { version = "=0.7.0", default-features = false, features = ["tokio-transport", "tokio-runtime", "ureq-client", "tokio-native"] }
 # Bundle SQLite so whatsapp-rust's storage does not depend on a system library.
 # Consumers that also link rusqlite must stay on a matching libsqlite3-sys.

@@ -1,0 +1,17 @@
+[package]
+name = "messaging-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
+publish = false
+description = "Provider-neutral messaging client model shared by the Teams and WhatsApp crates"
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+messaging-connector = { path = "../messaging-connector" }
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

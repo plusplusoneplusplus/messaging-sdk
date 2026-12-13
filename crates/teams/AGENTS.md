@@ -31,6 +31,8 @@ Callers own credential-source policy. `azure_cli` adapts auth to the Teams token
 | Reactions | Channel Like | Unsupported | Exact-id emotions route and caller-selected key |
 | Notifications | Unsupported | Unsupported | Trouter hints |
 
+The `client` feature adds `TeamsMessagingClient`, the messaging-core adapter. Conversation ids are `chat/<chat>`, `channel/<team>/<channel>` or `thread/<team>/<channel>/<root>`, percent-encoded; `conversations` lists chats only; events are Trouter hints as `ConversationChanged` or `Reconcile`; sends follow `Routes`; only `like` reactions; attachments and chat `reply_to` are `Unsupported`.
+
 The SDK has no login, profile, chat-title, create, attachment, edit/delete, durable delta, or command admission.
 
 ## CLI

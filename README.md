@@ -1,12 +1,15 @@
 # messaging-sdk
 
-Rust crates for messaging networks, one Cargo workspace. Teams and WhatsApp today; Slack and a shared client model (`messaging-core`) are planned.
+Rust crates for messaging networks, one Cargo workspace. Teams and WhatsApp today, Slack later, all behind one client model (`messaging-core`).
 
 | Crate | Purpose |
 |---|---|
+| [`messaging-core`](crates/messaging-core) | The shared client model: conversations, messages, participants, attachments, presence, one `Event` stream, opaque cursors, and the `MessagingClient` trait whose methods default to `Unsupported`. `capabilities()` says what each network implements |
 | [`teams`](crates/teams) | Account-pinned, bounded Microsoft Teams client over Graph, IC3, MCP and Trouter notifications, plus a read-only `teams` CLI. Auth from [auth-sdk](https://github.com/plusplusoneplusplus/auth-sdk). Contracts: [AGENTS.md](crates/teams/AGENTS.md) |
 | [`whatsapp`](crates/whatsapp) | WhatsApp connector over [whatsapp-rust](https://crates.io/crates/whatsapp-rust): QR pairing, reconnect, text and media send, lazy inbound image download |
 | [`messaging-connector`](crates/messaging-connector) | Provider-neutral messaging contracts (`MessagingConnector`, inbound/outbound types). The `napi` feature derives N-API DTOs |
+
+Each network crate has a `client` feature with its `MessagingClient` adapter: `teams::TeamsMessagingClient` (Graph, MCP or IC3 reads; Trouter change hints) and `whatsapp::WhatsAppClient` (live messages, groups, send, media, reactions). A UI written against `MessagingClient` works with both.
 
 No Node runtime required. Not yet on crates.io. Depend on a crate by git tag:
 

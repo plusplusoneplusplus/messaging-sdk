@@ -1,0 +1,99 @@
+use crate::*;
+use async_trait::async_trait;
+
+/// What an adapter implements. A UI checks these before offering an action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub conversations: bool,
+    pub participants: bool,
+    pub history: bool,
+    pub send: bool,
+    pub html: bool,
+    pub mentions: bool,
+    pub reply: bool,
+    pub attachments_send: bool,
+    pub attachments_receive: bool,
+    pub edit: bool,
+    pub delete: bool,
+    pub react: bool,
+    pub mark_read: bool,
+    pub typing: bool,
+    pub create_group: bool,
+    pub presence: bool,
+    pub search: bool,
+    /// Live events with full messages, not only change hints.
+    pub live_messages: bool,
+    /// Change hints only: the UI re-reads on `ConversationChanged`.
+    pub change_hints: bool,
+}
+
+/// One signed-in account on one network. Every method defaults to
+/// `Unsupported`; adapters override what [`Capabilities`] advertises.
+#[async_trait]
+pub trait MessagingClient: Send + Sync {
+    fn account(&self) -> Account;
+    fn capabilities(&self) -> Capabilities;
+
+    /// The live event stream. Adapters may allow only one subscriber.
+    fn events(&self) -> Result<EventStream> {
+        unsupported()
+    }
+
+    async fn conversations(&self, _cursor: Option<&Cursor>) -> Result<Page<Conversation>> {
+        unsupported()
+    }
+    async fn participants(
+        &self,
+        _conversation: &ConversationId,
+        _cursor: Option<&Cursor>,
+    ) -> Result<Page<Participant>> {
+        unsupported()
+    }
+    /// Newest first.
+    async fn messages(
+        &self,
+        _conversation: &ConversationId,
+        _cursor: Option<&Cursor>,
+    ) -> Result<Page<Message>> {
+        unsupported()
+    }
+
+    async fn send(&self, _conversation: &ConversationId, _draft: Draft) -> Result<MessageId> {
+        unsupported()
+    }
+    async fn edit(
+        &self,
+        _conversation: &ConversationId,
+        _message: &MessageId,
+        _draft: Draft,
+    ) -> Result<()> {
+        unsupported()
+    }
+    async fn delete(&self, _conversation: &ConversationId, _message: &MessageId) -> Result<()> {
+        unsupported()
+    }
+    /// `key` is an emoji or the network's reaction name; `None` removes it.
+    async fn react(
+        &self,
+        _conversation: &ConversationId,
+        _message: &MessageId,
+        _key: Option<&str>,
+    ) -> Result<()> {
+        unsupported()
+    }
+
+    async fn mark_read(&self, _conversation: &ConversationId, _up_to: &MessageId) -> Result<()> {
+        unsupported()
+    }
+    async fn set_typing(&self, _conversation: &ConversationId) -> Result<()> {
+        unsupported()
+    }
+
+    async fn create_group(&self, _title: &str, _members: &[UserId]) -> Result<ConversationId> {
+        unsupported()
+    }
+
+    async fn presence(&self, _users: &[UserId]) -> Result<Vec<Presence>> {
+        unsupported()
+    }
+}
