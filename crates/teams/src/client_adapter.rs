@@ -8,7 +8,7 @@
 
 use crate::notifications::{ChangeHint, ReconcileReason as TeamsReconcile};
 use crate::{
-    Author as TeamsAuthor, Backend, ChannelId, ChatId, ChatKind, Conversation as Target,
+    Author as TeamsAuthor, Backend, ChannelId, Chat, ChatId, ChatKind, Conversation as Target,
     ConversationRef, Cursor as TeamsCursor, Delivery as TeamsDelivery, Destination,
     Error as TeamsError, ErrorCode as TeamsCode, Mention as TeamsMention, MessageBody,
     MessageDetail, MessageId as TeamsMessageId, OperationContext, Session, TeamId,
@@ -197,6 +197,17 @@ pub(crate) fn to_message(
     out
 }
 
+pub(crate) fn to_conversation(chat: Chat, me: &str) -> Conversation {
+    let id = encode(chat.reference.conversation());
+    let mut out = Conversation::new(id.clone(), kind(chat.kind));
+    out.title = chat.title;
+    out.unread = chat.unread;
+    out.read_up_to = chat.read_up_to.map(|m| MessageId::new(m.as_str()));
+    out.last_activity = chat.last_activity;
+    out.last_message = chat.last_message.map(|m| to_message(m, &id, me));
+    out
+}
+
 fn body(draft: &Draft) -> Result<MessageBody> {
     if !draft.attachments.is_empty() {
         return Err(MessagingError::new(ErrorCode::Unsupported));
@@ -261,6 +272,7 @@ impl MessagingClient for TeamsMessagingClient {
             html: true,
             reply: self.session.supports(Operation::ChannelReply),
             react: self.session.supports(Operation::ChannelLike),
+            mark_read: open && self.session.enabled(Backend::Ic3).is_ok(),
             change_hints: open,
             ..Capabilities::default()
         }
@@ -294,6 +306,7 @@ impl MessagingClient for TeamsMessagingClient {
     /// Chats only. Channels come from `session().teams()` and `channels()`;
     /// encode them with [`encode`] to read or post.
     async fn conversations(&self, cursor: Option<&Cursor>) -> Result<Page<Conversation>> {
+        let me = self.session.account().user.as_str().to_owned();
         let page = self
             .session
             .chats(self.backend, teams_cursor(cursor)?, &ctx())
@@ -303,9 +316,7 @@ impl MessagingClient for TeamsMessagingClient {
             items: page
                 .items
                 .into_iter()
-                .map(|chat| {
-                    Conversation::new(encode(chat.reference.conversation()), kind(chat.kind))
-                })
+                .map(|chat| to_conversation(chat, &me))
                 .collect(),
             next: next(page.next),
         })
@@ -408,6 +419,18 @@ impl MessagingClient for TeamsMessagingClient {
             }
         };
         sent.map(|m| MessageId::new(m.id().as_str()))
+            .map_err(map_error)
+    }
+
+    /// Chats only, through IC3: moves the read position up to `up_to`.
+    async fn mark_read(&self, conversation: &ConversationId, up_to: &MessageId) -> Result<()> {
+        let Target::Chat(chat) = decode(conversation)? else {
+            return Err(MessagingError::new(ErrorCode::Unsupported));
+        };
+        let up_to = TeamsMessageId::new(up_to.as_str()).map_err(|_| invalid())?;
+        self.session
+            .ic3_mark_read(&chat, &up_to, &ctx())
+            .await
             .map_err(map_error)
     }
 

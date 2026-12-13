@@ -126,10 +126,47 @@ impl MessageRef {
         &self.id
     }
 }
-#[derive(Clone, Debug)]
+/// One chat list row. The summary fields are `None` when the backend does not
+/// report them (only IC3 reports the read position and last message).
+#[derive(Clone)]
 pub struct Chat {
     pub reference: ConversationRef,
     pub kind: ChatKind,
+    /// Chat topic. Untrusted provider text; one-on-one chats usually have none.
+    pub title: Option<String>,
+    /// Arrival time of the newest message, or the chat's last update.
+    pub last_activity: Option<DateTime<Utc>>,
+    /// The account's read position: messages up to this id are read.
+    pub read_up_to: Option<MessageId>,
+    /// True when the newest message is from someone else and after `read_up_to`.
+    pub unread: Option<bool>,
+    /// Newest user message, when the backend includes it and it parses.
+    pub last_message: Option<MessageDetail>,
+}
+impl Chat {
+    pub fn new(reference: ConversationRef, kind: ChatKind) -> Self {
+        Self {
+            reference,
+            kind,
+            title: None,
+            last_activity: None,
+            read_up_to: None,
+            unread: None,
+            last_message: None,
+        }
+    }
+}
+/// Omits the title and last message: they are provider content.
+impl fmt::Debug for Chat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Chat")
+            .field("reference", &self.reference)
+            .field("kind", &self.kind)
+            .field("last_activity", &self.last_activity)
+            .field("read_up_to", &self.read_up_to)
+            .field("unread", &self.unread)
+            .finish_non_exhaustive()
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Team {
@@ -154,6 +191,7 @@ pub struct MessageMetadata {
 }
 
 /// Not serializable or Debug: these fields are transient, untrusted provider content.
+#[derive(Clone)]
 pub struct MessageDetail {
     pub metadata: MessageMetadata,
     pub chat_kind: Option<ChatKind>,

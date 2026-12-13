@@ -73,13 +73,21 @@ pub enum ConversationKind {
 
 /// A conversation as a list row shows it. `None` means the adapter does not
 /// know, not zero or empty.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Conversation {
     pub id: ConversationId,
     pub kind: ConversationKind,
+    /// Untrusted provider text.
     pub title: Option<String>,
-    pub unread: Option<u32>,
+    /// True when something after `read_up_to` is unread.
+    pub unread: Option<bool>,
+    /// Exact number of unread messages, for networks that report it.
+    pub unread_count: Option<u32>,
+    /// The account's read position: messages up to this id are read.
+    pub read_up_to: Option<MessageId>,
     pub last_activity: Option<DateTime<Utc>>,
+    /// Newest message, for a preview line.
+    pub last_message: Option<Message>,
     pub muted: Option<bool>,
     pub pinned: Option<bool>,
     pub archived: Option<bool>,
@@ -92,11 +100,31 @@ impl Conversation {
             kind,
             title: None,
             unread: None,
+            unread_count: None,
+            read_up_to: None,
             last_activity: None,
+            last_message: None,
             muted: None,
             pinned: None,
             archived: None,
         }
+    }
+}
+
+/// Omits the title and last message: they are provider content.
+impl fmt::Debug for Conversation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Conversation")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("unread", &self.unread)
+            .field("unread_count", &self.unread_count)
+            .field("read_up_to", &self.read_up_to)
+            .field("last_activity", &self.last_activity)
+            .field("muted", &self.muted)
+            .field("pinned", &self.pinned)
+            .field("archived", &self.archived)
+            .finish_non_exhaustive()
     }
 }
 

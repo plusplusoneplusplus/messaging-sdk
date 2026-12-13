@@ -347,10 +347,10 @@ impl Session {
                 Some("meeting") => continue,
                 _ => return Err(protocol()),
             };
-            items.push(Chat {
-                reference: self.conversation(Backend::Mcp, Conversation::Chat(chat))?,
+            items.push(Chat::new(
+                self.conversation(Backend::Mcp, Conversation::Chat(chat))?,
                 kind,
-            });
+            ));
         }
         Ok(Page {
             items,

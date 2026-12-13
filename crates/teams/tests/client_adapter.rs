@@ -34,11 +34,18 @@ impl TokenProvider for Tokens {
 struct Mock {
     replies: Mutex<VecDeque<(u16, Value)>>,
     urls: Mutex<Vec<String>>,
+    writes: Mutex<Vec<(String, Value)>>,
 }
 #[async_trait]
 impl HttpTransport for Mock {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse> {
         self.urls.lock().unwrap().push(request.url.to_string());
+        if let Some(body) = &request.body {
+            self.writes.lock().unwrap().push((
+                request.method.to_string(),
+                serde_json::from_slice(body).unwrap(),
+            ));
+        }
         let (status, body) = self
             .replies
             .lock()
@@ -69,6 +76,152 @@ fn client(replies: Vec<(u16, Value)>) -> (TeamsMessagingClient, Arc<Mock>) {
         UserId::new(ME).unwrap(),
     ));
     (TeamsMessagingClient::new(session, Backend::Graph, 16), mock)
+}
+
+fn ic3_client(replies: Vec<(u16, Value)>) -> (TeamsMessagingClient, Arc<Mock>) {
+    let mock = Arc::new(Mock {
+        replies: Mutex::new(replies.into()),
+        ..Mock::default()
+    });
+    let teams = TeamsClient::builder(Arc::new(Tokens))
+        .transport(mock.clone())
+        .ic3_region(ic3::Region::EuropeMiddleEastAfrica)
+        .build()
+        .unwrap();
+    let session = teams.session(Account::new(
+        TenantId::new("00000000-0000-0000-0000-000000000001").unwrap(),
+        UserId::new(ME).unwrap(),
+    ));
+    (TeamsMessagingClient::new(session, Backend::Ic3, 16), mock)
+}
+
+fn ic3_message(chat: &str, id: &str, from: &str, kind: &str) -> Value {
+    json!({
+        "id": id, "conversationid": chat, "version": "1767225600000",
+        "originalarrivaltime": "2026-01-01T00:00:00Z", "messagetype": kind,
+        "from": format!("8:orgid:{from}"), "content": "synthetic message",
+        "properties": {"mentions": "[]"}
+    })
+}
+
+#[tokio::test]
+async fn ic3_chat_list_reports_titles_unread_and_last_message() {
+    let horizon = "1700000000000;1700000000001;1700000000000";
+    let chat = |id: &str, kind: &str, topic: Option<&str>, horizon: Option<&str>, last: Value| {
+        let mut row = json!({
+            "id": id,
+            "threadProperties": {"threadType": "chat", "productThreadType": kind},
+            "properties": {},
+            "lastMessage": last,
+        });
+        if let Some(topic) = topic {
+            row["threadProperties"]["topic"] = json!(topic);
+        }
+        if let Some(horizon) = horizon {
+            row["properties"]["consumptionhorizon"] = json!(horizon);
+        }
+        row
+    };
+    let (client, _) = ic3_client(vec![(
+        200,
+        json!({"conversations": [
+            chat("19:a@unq.gbl.spaces", "OneToOneChat", None, Some(horizon),
+                ic3_message("19:a@unq.gbl.spaces", "1700000000500", "other", "RichText/Html")),
+            chat("19:b@thread.v2", "Chat", Some("Launch"), Some(horizon),
+                ic3_message("19:b@thread.v2", "1700000000600", ME, "Text")),
+            chat("19:c@thread.v2", "Chat", None, Some(horizon),
+                ic3_message("19:c@thread.v2", "1700000000700", "other", "ThreadActivity/AddMember")),
+            chat("19:d@thread.v2", "Chat", None, None,
+                json!({"id": "1700000000800", "originalarrivaltime": "2026-01-02T00:00:00Z"})),
+            chat("19:e@thread.v2", "Chat", None, Some(horizon), json!({})),
+        ]}),
+    )]);
+    let page = client.conversations(None).await.unwrap();
+    let rows = page.items;
+    assert_eq!(rows.len(), 5);
+
+    let direct = &rows[0];
+    assert_eq!(direct.kind, ConversationKind::Direct);
+    assert_eq!(direct.title, None);
+    assert_eq!(direct.unread, Some(true));
+    assert_eq!(
+        direct.read_up_to.as_ref().unwrap().as_str(),
+        "1700000000000"
+    );
+    assert!(direct.last_activity.is_some());
+    let last = direct.last_message.as_ref().unwrap();
+    assert_eq!(last.id.as_str(), "1700000000500");
+    assert_eq!(last.conversation, direct.id);
+    assert!(!last.from_self);
+    assert_eq!(last.body.text, "synthetic message");
+
+    // Newer, but my own message: nothing unread.
+    assert_eq!(rows[1].title.as_deref(), Some("Launch"));
+    assert_eq!(rows[1].unread, Some(false));
+    assert!(rows[1].last_message.as_ref().unwrap().from_self);
+    // A system event is not an unread message and has no preview.
+    assert_eq!(rows[2].unread, Some(false));
+    assert!(rows[2].last_message.is_none());
+    assert!(rows[2].last_activity.is_some());
+    // Missing read position and an unparsable last message stay unknown.
+    assert_eq!(rows[3].unread, None);
+    assert_eq!(rows[3].read_up_to, None);
+    assert!(rows[3].last_message.is_none());
+    assert!(rows[3].last_activity.is_some());
+    // An empty chat has nothing unread.
+    assert_eq!(rows[4].unread, Some(false));
+    assert!(rows[4].last_activity.is_none());
+}
+
+#[tokio::test]
+async fn ic3_mark_read_moves_the_read_position_of_chats_only() {
+    let (ic3, mock) = ic3_client(vec![(200, json!({}))]);
+    assert!(ic3.capabilities().mark_read);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    ic3.mark_read(&chat, &"1700000000600".into()).await.unwrap();
+    let url = url::Url::parse(&mock.urls.lock().unwrap()[0]).unwrap();
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .unwrap()
+        .into_owned();
+    assert_eq!(
+        path,
+        "/api/chatsvc/emea/v1/users/ME/conversations/19:b@thread.v2/properties"
+    );
+    assert_eq!(url.query(), Some("name=consumptionhorizon"));
+    let (method, body) = mock.writes.lock().unwrap()[0].clone();
+    assert_eq!(method, "PUT");
+    let horizon = body["consumptionhorizon"].as_str().unwrap();
+    let parts: Vec<_> = horizon.split(';').collect();
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0], "1700000000600");
+    assert!(parts[1].parse::<i64>().unwrap() > 0);
+    assert_eq!(parts[2], "1700000000600");
+
+    // Channels have no read position here; a non-IC3 id is rejected. No requests.
+    let channel = encode(&Conversation::Channel {
+        team: TeamId::new("team").unwrap(),
+        channel: ChannelId::new("19:x@thread.tacv2").unwrap(),
+    });
+    assert_eq!(
+        ic3.mark_read(&channel, &"1700000000600".into())
+            .await
+            .unwrap_err()
+            .code,
+        CoreCode::Unsupported
+    );
+    assert_eq!(
+        ic3.mark_read(&chat, &"not-a-number".into())
+            .await
+            .unwrap_err()
+            .code,
+        CoreCode::Invalid
+    );
+    assert_eq!(mock.urls.lock().unwrap().len(), 1);
+
+    // Without an IC3 region the capability is off.
+    let (graph, _) = client(vec![]);
+    assert!(!graph.capabilities().mark_read);
 }
 
 #[test]
@@ -105,7 +258,10 @@ async fn lists_chats_pages_and_maps_messages() {
             200,
             json!({"value":[{"id":"chat","chatType":"oneOnOne"}],"@odata.nextLink":next}),
         ),
-        (200, json!({"value":[{"id":"group","chatType":"group"}]})),
+        (
+            200,
+            json!({"value":[{"id":"group","chatType":"group","topic":"Launch","lastUpdatedDateTime":"2026-01-01T00:00:00Z"}]}),
+        ),
         (
             200,
             json!({"value":[
@@ -118,6 +274,10 @@ async fn lists_chats_pages_and_maps_messages() {
     assert_eq!(first.items[0].kind, ConversationKind::Direct);
     let second = client.conversations(first.next.as_ref()).await.unwrap();
     assert_eq!(second.items[0].kind, ConversationKind::Group);
+    assert_eq!(second.items[0].title.as_deref(), Some("Launch"));
+    assert!(second.items[0].last_activity.is_some());
+    // Graph has no read position.
+    assert_eq!(second.items[0].unread, None);
     assert_eq!(mock.urls.lock().unwrap()[1], next);
 
     let chat = second.items[0].id.clone();
