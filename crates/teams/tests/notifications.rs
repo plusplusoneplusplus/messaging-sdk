@@ -13,7 +13,8 @@ use teams::{
     http::{HttpRequest, HttpResponse, HttpTransport},
     ic3::Region,
     notifications::{
-        ChangeHint, NotificationConnector, NotificationSocket, NotificationState, ReconcileReason,
+        ChangeHint, NotificationConnector, NotificationOptions, NotificationSocket,
+        NotificationState, ReconcileReason,
     },
     *,
 };
@@ -241,4 +242,102 @@ async fn protocol_disconnect_reuses_valid_token_and_registers_again() {
     assert_eq!(registrar.0.load(Ordering::SeqCst), 2);
     assert_eq!(subscription.status().state, NotificationState::Registered);
     subscription.close().await.unwrap();
+}
+
+fn event(kind: &str, resource: serde_json::Value) -> String {
+    format!(
+        "3:::{}",
+        json!({"id":1,"body":{"type":"EventMessage","resourceType":kind,"resource":resource}})
+    )
+}
+fn chat_message(chat: &str, id: &str, kind: &str, from: &str) -> serde_json::Value {
+    json!({
+        "id": id, "type": "Message", "messagetype": kind, "version": "1767225600000",
+        "originalarrivaltime": "2026-01-01T00:00:00Z", "content": "live text",
+        "from": format!("https://emea.ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:{from}"),
+        "conversationLink": format!("https://emea.ng.msg.teams.microsoft.com/v1/users/ME/conversations/{chat}"),
+        "properties": {"mentions": "[]"}
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn content_mode_decodes_chat_messages_deletions_and_typing() {
+    let chat = "19:b@thread.v2";
+    let mut deleted = chat_message(chat, "1700000000003", "RichText/Html", "other");
+    deleted["properties"]["deletetime"] = json!(1767225600000i64);
+    let mut broken = chat_message(chat, "1700000000005", "Text", "other");
+    broken["version"] = json!("not-a-version");
+    let channel_reply = json!({
+        "to": "19:x@thread.tacv2", "content": "never-decoded",
+        "properties": {"activity": {"sourceThreadId": "19:x@thread.tacv2", "sourceReplyChainId": "1700000000000"}}
+    });
+    let frames = vec![
+        connected(),
+        event(
+            "NewMessage",
+            chat_message(chat, "1700000000001", "RichText/Html", "other"),
+        ),
+        event(
+            "EditedMessage",
+            chat_message(chat, "1700000000001", "Text", "other"),
+        ),
+        event("NewMessage", deleted),
+        event(
+            "NewMessage",
+            chat_message(chat, "1700000000004", "Control/Typing", "other"),
+        ),
+        event("NewMessage", broken),
+        event("NewMessage", channel_reply),
+    ];
+    let (_, session, connector, _) = fixture(vec![frames.clone()]);
+    let mut live = session
+        .notifications_with_options(64, connector.clone(), NotificationOptions { content: true })
+        .unwrap();
+    let mut seen = vec![];
+    while seen.len() < 6 {
+        match live.next().await.unwrap() {
+            ChangeHint::Reconcile(_) => {}
+            hint => seen.push(hint),
+        }
+    }
+    match &seen[0] {
+        ChangeHint::Message(message) => {
+            assert_eq!(message.conversation.as_str(), chat);
+            assert_eq!(
+                message.detail.metadata.reference.id().as_str(),
+                "1700000000001"
+            );
+            assert_eq!(message.detail.text, "live text");
+            assert!(!message.edited);
+            assert!(!format!("{message:?}").contains("live text"));
+        }
+        other => panic!("expected a message, got {other:?}"),
+    }
+    assert!(matches!(&seen[1], ChangeHint::Message(m) if m.edited));
+    assert!(
+        matches!(&seen[2], ChangeHint::Deleted { message, .. } if message.as_str() == "1700000000003")
+    );
+    assert!(matches!(&seen[3], ChangeHint::Typing { user, .. } if user.as_str() == "other"));
+    // Unparsable content falls back to a change hint, as do channel replies.
+    assert!(
+        matches!(&seen[4], ChangeHint::Changed { root: None, conversation } if conversation.as_str() == chat)
+    );
+    assert!(matches!(
+        &seen[5],
+        ChangeHint::Changed { root: Some(_), .. }
+    ));
+    live.close().await.unwrap();
+
+    // Without content, the same frames are only change hints.
+    let (_, session, connector, _) = fixture(vec![frames]);
+    let mut hints = session.notifications_with_connector(64, connector).unwrap();
+    let mut changed = 0;
+    while changed < 6 {
+        match hints.next().await.unwrap() {
+            ChangeHint::Changed { .. } => changed += 1,
+            ChangeHint::Reconcile(_) => {}
+            other => panic!("content event without content mode: {other:?}"),
+        }
+    }
+    hints.close().await.unwrap();
 }
