@@ -36,6 +36,7 @@ where
     sync_state_round_trips(&new_store().await).await;
     outbox_keeps_send_order(&new_store().await).await;
     search_finds_text_names_and_files(&new_store().await).await;
+    search_treats_wildcards_as_text(&new_store().await).await;
     prune_drops_old_messages_and_trims_ranges(&new_store().await).await;
     accounts_are_isolated_and_wiped(&new_store().await).await;
     remove_conversation_drops_its_messages(&new_store().await).await;
@@ -358,6 +359,49 @@ async fn search_finds_text_names_and_files<S: MessageStore>(store: &S) {
     assert_eq!(scoped[0].conversation.as_str(), "d");
     let other = store.search(&AccountKey::new("test", "other"), &query("quarterly", None)).await;
     assert!(other.unwrap().is_empty(), "search: scoped to the account");
+}
+
+async fn search_treats_wildcards_as_text<S: MessageStore>(store: &S) {
+    if !store.capabilities().search {
+        return;
+    }
+    write(store, |rows| {
+        rows.push(message("c", "m1", 0, "100% done"));
+        rows.push(message("c", "m2", 1, "1000 done"));
+        rows.push(message("c", "m3", 2, "a_b and a\\b"));
+        rows.push(message("c", "m4", 3, "Émile ÉTÉ"));
+    })
+    .await;
+    let find = |text: &str| SearchQuery { text: text.into(), conversation: None, limit: 10 };
+    let ids = |hits: Vec<SearchHit>| -> Vec<String> {
+        hits.into_iter().map(|h| h.position.id.as_str().to_owned()).collect()
+    };
+    assert_eq!(
+        ids(store.search(&me(), &find("0%")).await.unwrap()),
+        ["m1"],
+        "search: % is literal"
+    );
+    assert_eq!(
+        ids(store.search(&me(), &find("a_b")).await.unwrap()),
+        ["m3"],
+        "search: _ is literal"
+    );
+    assert_eq!(
+        ids(store.search(&me(), &find("a\\b")).await.unwrap()),
+        ["m3"],
+        "search: \\ is literal"
+    );
+    assert_eq!(
+        ids(store.search(&me(), &find("été")).await.unwrap()),
+        ["m4"],
+        "search: non-ASCII case"
+    );
+    assert_eq!(
+        ids(store.search(&me(), &find("é")).await.unwrap()),
+        ["m4"],
+        "search: one character"
+    );
+    assert!(store.search(&me(), &find("  ")).await.is_err(), "search: empty query is Invalid");
 }
 
 async fn prune_drops_old_messages_and_trims_ranges<S: MessageStore>(store: &S) {

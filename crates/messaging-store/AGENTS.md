@@ -7,4 +7,15 @@ Local message store for `messaging-core` clients. Design: phase 4 of the messagi
 - Every backend runs `conformance::run` in its tests. A new rule gets a conformance check first.
 - The host owns location, key and retention (`StoreHost`, `KeyProvider`, `Retention`, default 90 days or 1 GiB). The crate never picks a directory or stores a key.
 - Message text and keys have no `Debug` and are never logged. No tokens are stored.
-- Backends: `MemoryStore` (tests, no disk). Planned: SQLite (all platforms, FTS5 search, optional encryption), then the sync engine, offline send queue, search in the core model and Node bindings.
+- Backends: `MemoryStore` (tests, no disk) and `SqliteStore` (default `sqlite` feature, every platform). Planned: the sync engine, offline send queue, search in the core model and Node bindings.
+
+## SqliteStore
+
+- One file, `messages.sqlite3`, in `StoreHost::directory` (created if missing; the file is owner-only on Unix). Bundled SQLite through `rusqlite` 0.41, which must share `libsqlite3-sys` 0.39 with the whatsapp crate.
+- Schema versions are `PRAGMA user_version`, applied in order from `SCHEMA`; never edit a shipped step, append one. A file from a newer SDK is refused (`Unsupported`), never changed.
+- Rows are JSON through private mirrors in `codec` (missing fields default), so model additions need no migration. Times are stored exactly (nanoseconds) and ordered by `(at, id)`.
+- Search: trigram FTS5 over lowercased text, author and file names; `LIKE` with escaped wildcards picks candidates, `text::snippet` confirms and highlights, so results match `MemoryStore`.
+- A send left `Sending` when the process stopped reads back as `Unknown` after reopening; it is never retried on its own.
+- `enforce_retention(now)` drops messages older than `max_age`, then the oldest tenth per round until the store fits `max_bytes`, then compacts the index and returns free pages.
+- Encryption: OS file protection for now. A host key is refused (`Unsupported`), never ignored: SQLCipher waits until the workspace's shared libsqlite3-sys (pinned to 0.39 by the whatsapp crate) can move past the SQLCipher release with a known advisory.
+- Calls hold one connection lock on the caller's thread and are short; hosts that must not block an async executor wrap them in a blocking pool.
