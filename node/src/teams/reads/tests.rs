@@ -199,6 +199,7 @@ async fn ordinary_group_meeting_and_explicit_self_history_preserve_author_edit_d
         assert!(!own.text_truncated && !own.html_truncated);
         assert_eq!(own.mentioned_user_ids.as_ref().unwrap().len(), 0);
         assert_eq!(page.items[1].author_id.as_deref(), Some("other-user"));
+        assert!(page.items[1].sender_name.is_none());
         assert_eq!(
             (&*page.items[2].author_kind, page.items[2].author_id.as_deref()),
             ("application", Some("fixture-application"))

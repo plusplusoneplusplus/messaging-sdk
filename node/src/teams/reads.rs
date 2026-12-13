@@ -51,6 +51,8 @@ pub struct TeamsIc3Message {
     pub deleted: bool,
     pub author_kind: String,
     pub author_id: Option<String>,
+    /// Sender's display name, when IC3 includes it. Untrusted provider text.
+    pub sender_name: Option<String>,
     pub text: String,
     pub text_truncated: bool,
     pub untrusted_html: Option<String>,
@@ -212,6 +214,7 @@ pub(super) fn publish_message(chat: &ChatId, message: MessageDetail) -> TeamsIc3
         deleted: metadata.deleted,
         author_kind: kind.into(),
         author_id: id,
+        sender_name: message.sender_name,
         text: message.text,
         text_truncated: message.text_truncated,
         untrusted_html: message.untrusted_html,
