@@ -23,6 +23,7 @@ cargo test --locked -p teams --no-default-features
 cargo test --locked -p teams --no-default-features --features cli
 cargo test --locked -p teams --no-default-features --features graph
 cargo test --locked -p teams --features client
+cargo test --locked -p teams --features mock
 cargo test --locked -p whatsapp --features client
 cargo test --locked -p whatsapp --features mock
 echo "::endgroup::"

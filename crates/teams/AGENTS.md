@@ -32,6 +32,12 @@ Callers own credential-source policy. `azure_cli` adapts auth to the Teams token
 
 The `client` feature adds `TeamsMessagingClient`, the messaging-core adapter. A client built with `Backend::Ic3` acts as the user's own client: it writes to chats directly and gets live messages; other backends get change hints only. Files and inline images arrive as metadata with a link, and provider names and links are untrusted. An IC3 client can download inline images by attachment id (`ams/<host>/<object>`, media hosts on an allowlist) and, in chats, link mentions, quote the message it replies to, and send images (PNG, JPEG, GIF, WebP; up to 10 of 10 MB, uploaded to the Teams media service). Other files are `Unsupported`. Media headers and the APAC media hosts are not yet checked against a live tenant.
 
+## Wire definition and mock
+
+`wire` is the typed definition of the IC3 chatsvc and AMS endpoints the SDK calls: request and response bodies plus `Route`, which names the endpoint of a method and URL. IC3 and AMS write bodies are built from these types. `wire::Message` has no `Debug` output for its text.
+
+The `mock` feature adds `mock::MockTeamsServer`, an in-memory Teams chat service that answers every `Route` with real state and the service's statuses (401 when signed out, 403 on someone else's message, 404 for chats the account is not in, 400 for bad bodies). It is an `HttpTransport`, so it runs in process with no URL override. `controller()` seeds people and chats, posts and reacts as other people, fails the next request, and reads back what was sent. `tests/mock_server.rs` drives `TeamsMessagingClient` through it. Live events (Trouter) are not mocked yet.
+
 `oauth` signs a desktop user in through auth-sdk, by default with Microsoft's public Azure CLI client ID. One stored credential serves both Graph and IC3.
 
 ## CLI

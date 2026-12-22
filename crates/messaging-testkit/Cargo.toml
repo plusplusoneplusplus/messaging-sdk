@@ -1,0 +1,22 @@
+[package]
+name = "messaging-testkit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
+publish = false
+description = "Mock server plumbing and conformance checks for messaging-core adapters (tests only)"
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+messaging-core = { path = "../messaging-core" }
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[dev-dependencies]
+messaging-http = { path = "../messaging-http" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
