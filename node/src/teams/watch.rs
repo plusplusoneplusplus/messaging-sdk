@@ -276,6 +276,10 @@ pub(super) fn start(
     options: TeamsIc3WatchOptions,
     callback: Function<'_, TeamsIc3LiveEvent, ()>,
 ) -> Result<()> {
+    // Live events come from Trouter, which the mock server does not serve.
+    if lifetime.transport().is_some() {
+        return Err(error(teams::Error::new(ErrorCode::Unsupported)));
+    }
     let session: Session = lifetime
         .session
         .lock()
