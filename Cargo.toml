@@ -1,3 +1,3 @@
 [workspace]
-members = ["node", "crates/messaging-core", "crates/messaging-store", "crates/teams", "crates/whatsapp", "crates/messaging-connector"]
+members = ["node", "crates/messaging-core", "crates/messaging-store", "crates/teams", "crates/whatsapp", "crates/messaging-connector", "crates/messaging-rules"]
 resolver = "2"

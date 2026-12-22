@@ -17,9 +17,11 @@
 use crate::*;
 use chrono::Utc;
 use messaging_core::{
-    Conversation, ConversationId, Cursor, Delivery, Draft, Event, Message, MessagingClient,
-    Reaction,
+    Conversation, ConversationId, Cursor, Delivery, Draft, Event, Message, MessageId,
+    MessagingClient, Reaction,
 };
+use messaging_rules::marks::Marks;
+use messaging_rules::outbox::{self, Outcome, Phase, Visit};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -49,15 +51,20 @@ pub struct SyncReport {
 
 #[derive(Default)]
 struct State {
-    /// Synced since the last reconcile: live messages extend the newest range.
-    live: HashSet<ConversationId>,
-    /// Must be re-read from the network.
-    stale: HashSet<ConversationId>,
+    /// Whether live messages extend the newest range, and whether history
+    /// must be read again.
+    marks: HashMap<ConversationId, Marks>,
     /// Every stored conversation must be re-read (after a reconcile).
     reconcile_all: bool,
     /// Where an unfinished history walk continues, and the oldest message
     /// the walk already held (so the next run joins its range).
     cursors: HashMap<ConversationId, (Cursor, Position)>,
+}
+
+impl State {
+    fn marks(&mut self, id: &ConversationId) -> &mut Marks {
+        self.marks.entry(id.clone()).or_insert_with(Marks::new)
+    }
 }
 
 /// Keeps one account's store in step with its network.
@@ -67,6 +74,10 @@ pub struct SyncEngine {
     account: AccountKey,
     options: SyncOptions,
     state: Mutex<State>,
+    /// Held while a conversation's `SyncState` is read, changed and written.
+    ranges: tokio::sync::Mutex<()>,
+    /// Held for a whole flush, so two flushes never send the same item.
+    sending: tokio::sync::Mutex<()>,
 }
 
 fn storage<E>(_: E) -> MessagingError {
@@ -80,7 +91,15 @@ impl SyncEngine {
         options: SyncOptions,
     ) -> Self {
         let account = AccountKey::from(&client.account());
-        Self { client, store, account, options, state: Mutex::new(State::default()) }
+        Self {
+            client,
+            store,
+            account,
+            options,
+            state: Mutex::default(),
+            ranges: Default::default(),
+            sending: Default::default(),
+        }
     }
 
     pub fn account(&self) -> &AccountKey {
@@ -93,7 +112,9 @@ impl SyncEngine {
 
     /// Conversations waiting for a history sync.
     pub fn pending(&self) -> Result<Vec<ConversationId>> {
-        let mut out: Vec<_> = self.state()?.stale.iter().cloned().collect();
+        let state = self.state()?;
+        let mut out: Vec<_> =
+            state.marks.iter().filter(|(_, m)| m.stale).map(|(id, _)| id.clone()).collect();
         out.sort();
         Ok(out)
     }
@@ -107,7 +128,9 @@ impl SyncEngine {
             let mut cursor = None;
             loop {
                 let page = self.store.conversations(&self.account, 200, cursor.as_ref()).await?;
-                self.state()?.stale.extend(page.items.into_iter().map(|c| c.id));
+                let mut state = self.state()?;
+                page.items.iter().for_each(|c| state.marks(&c.id).missed());
+                drop(state);
                 match page.next {
                     Some(next) => cursor = Some(next),
                     None => break,
@@ -127,7 +150,7 @@ impl SyncEngine {
                 Err(_) => {}
             }
         }
-        report.pending = self.state()?.stale.len();
+        report.pending = self.pending()?.len();
         Ok(report)
     }
 
@@ -156,7 +179,9 @@ impl SyncEngine {
             txn.upsert_conversations(&page.items).await?;
             txn.commit().await?;
             count += page.items.len();
-            self.state()?.stale.extend(changed);
+            let mut state = self.state()?;
+            changed.iter().for_each(|id| state.marks(id).missed());
+            drop(state);
             match page.next {
                 Some(next) => cursor = Some(next),
                 None => break,
@@ -169,18 +194,18 @@ impl SyncEngine {
     /// held (or the page budget runs out, leaving a gap below for
     /// [`Self::backfill`]). Returns how many messages were read.
     pub async fn sync_conversation(&self, id: &ConversationId) -> Result<usize> {
+        let began_at = self.state()?.marks(id).misses;
         let count = self.walk(id, None, true, self.options.history_pages).await?;
-        let mut state = self.state()?;
-        state.stale.remove(id);
-        state.live.insert(id.clone());
+        // Stays stale when something was missed since the walk began.
+        self.state()?.marks(id).walked(began_at);
         Ok(count)
     }
 
     /// Fetch older history below what is held, up to `pages` pages.
-    /// Returns how many messages were read; 0 once history is complete.
+    /// Returns how many messages were read; 0 once nothing is missing.
     pub async fn backfill(&self, id: &ConversationId, pages: usize) -> Result<usize> {
         let stored = self.store.sync_state(&self.account, id).await?;
-        if stored.as_ref().is_some_and(|s| s.history_complete) {
+        if stored.as_ref().is_some_and(ranges::whole) {
             return Ok(0);
         }
         let resume = self.state()?.cursors.remove(id);
@@ -194,12 +219,8 @@ impl SyncEngine {
         stop_at_held: bool,
         pages: usize,
     ) -> Result<usize> {
-        let mut state = self
-            .store
-            .sync_state(&self.account, id)
-            .await?
-            .unwrap_or_else(|| SyncState::new(id.clone()));
-        let newest_held = state.ranges.last().map(|r| r.newest.clone());
+        let stored = self.store.sync_state(&self.account, id).await?;
+        let newest_held = stored.and_then(|s| s.ranges.last().map(|r| r.newest.clone()));
         let (mut cursor, anchor) = match resume {
             Some((cursor, anchor)) => (Some(cursor), Some(anchor)),
             None => (None, None),
@@ -233,39 +254,38 @@ impl SyncEngine {
                 break;
             }
         }
-        let positions: Vec<Position> = fetched.iter().filter_map(Position::of).collect();
-        let run = match (positions.iter().min(), positions.iter().max()) {
-            (Some(oldest), Some(newest)) => {
-                let newest = match &anchor {
-                    Some(anchor) if anchor > newest => anchor.clone(),
-                    _ => newest.clone(),
-                };
-                Some(HeldRange { oldest: oldest.clone(), newest })
-            }
+        let oldest = fetched.iter().filter_map(Position::of).min();
+        // A resumed walk saw everything below its anchor. One from the newest
+        // page saw everything there was, held messages included.
+        let top =
+            anchor.or_else(|| fetched.iter().filter_map(Position::of).chain(newest_held).max());
+        let run = match (oldest, top) {
+            (Some(oldest), Some(top)) => Some((oldest, top)),
+            (None, Some(top)) if reached_start => Some((top.clone(), top)),
             _ => None,
         };
-        if let Some(run) = &run {
-            state.ranges = merge_ranges(std::mem::take(&mut state.ranges), run.clone());
-        }
-        if reached_start {
-            // Everything from the start of the conversation up to the newest
-            // fetched message is held now.
-            state.history_complete = true;
-            if let (Some(first), Some(last)) =
-                (state.ranges.first().cloned(), state.ranges.last().cloned())
-            {
-                state.ranges = vec![HeldRange { oldest: first.oldest, newest: last.newest }];
-            }
+
+        let gate = self.ranges.lock().await;
+        let mut state = self
+            .store
+            .sync_state(&self.account, id)
+            .await?
+            .unwrap_or_else(|| SyncState::new(id.clone()));
+        match &run {
+            Some((oldest, top)) => ranges::walked(&mut state, oldest, top, reached_start),
+            None => state.history_complete |= reached_start,
         }
         state.synced_at = Some(Utc::now());
         let mut txn = self.store.transaction(&self.account).await?;
         txn.upsert_messages(&fetched).await?;
         txn.set_sync_state(&state).await?;
         txn.commit().await?;
+        drop(gate);
+
         let mut engine = self.state()?;
         match (cursor, run) {
-            (Some(cursor), Some(run)) if !reached_start => {
-                engine.cursors.insert(id.clone(), (cursor, run.oldest));
+            (Some(cursor), Some((oldest, _))) if !reached_start => {
+                engine.cursors.insert(id.clone(), (cursor, oldest));
             }
             _ => {
                 engine.cursors.remove(id);
@@ -323,16 +343,14 @@ impl SyncEngine {
             }
             Event::ConversationUpdated(row) => self.write_conversation((**row).clone()).await,
             Event::ConversationChanged { conversation, .. } => {
-                let mut state = self.state()?;
                 // Something arrived that the stream did not carry: a later
                 // live message must not bridge over it.
-                state.live.remove(conversation);
-                state.stale.insert(conversation.clone());
+                self.state()?.marks(conversation).missed();
                 Ok(())
             }
             Event::Reconcile(_) => {
                 let mut state = self.state()?;
-                state.live.clear();
+                state.marks.values_mut().for_each(Marks::missed);
                 state.reconcile_all = true;
                 Ok(())
             }
@@ -352,7 +370,8 @@ impl SyncEngine {
         let id = message.conversation.clone();
         let position =
             Position::of(&message).ok_or_else(|| MessagingError::new(ErrorCode::Invalid))?;
-        let live = self.state()?.live.contains(&id);
+        let _gate = self.ranges.lock().await;
+        let live = self.state()?.marks(&id).live;
         let mut txn = self.store.transaction(&self.account).await?;
         txn.upsert_messages(std::slice::from_ref(&message)).await?;
         if added && live {
@@ -361,15 +380,7 @@ impl SyncEngine {
                 .sync_state(&self.account, &id)
                 .await?
                 .unwrap_or_else(|| SyncState::new(id.clone()));
-            match state.ranges.last_mut() {
-                Some(top) if position > top.newest => top.newest = position.clone(),
-                Some(_) => {}
-                // Synced and empty: the conversation starts here.
-                None if state.history_complete => state
-                    .ranges
-                    .push(HeldRange { oldest: position.clone(), newest: position.clone() }),
-                None => {}
-            }
+            ranges::extended(&mut state, &position);
             txn.set_sync_state(&state).await?;
         }
         if added {
@@ -385,7 +396,7 @@ impl SyncEngine {
                     txn.upsert_conversations(&[row]).await?;
                 }
                 None => {
-                    self.state()?.stale.insert(id.clone());
+                    self.state()?.marks(&id).missed();
                 }
             }
         }
@@ -439,31 +450,28 @@ impl SyncEngine {
     /// Send what is queued, oldest first. A sent item stays (as `Sent`)
     /// until its message is stored, so the app can keep showing it.
     pub async fn flush_outbox(&self) -> Result<FlushReport> {
+        let _sending = self.sending.lock().await;
         let mut report = FlushReport::default();
         let mut blocked: HashSet<ConversationId> = HashSet::new();
         for mut item in self.store.outbox(&self.account).await? {
-            match &item.state {
-                OutboxState::Sent { message } => {
-                    if self
-                        .store
-                        .message(&self.account, &item.conversation, message)
-                        .await?
-                        .is_some()
-                    {
-                        self.remove_outbox(&item.local_id).await?;
-                    }
+            match outbox::visit(&phase(&item.state), blocked.contains(&item.conversation)) {
+                Visit::Done => {
+                    self.clear_stored(&item).await?;
                     continue;
                 }
-                OutboxState::Failed { .. } | OutboxState::Unknown | OutboxState::Sending => {
+                Visit::NeedsUser => {
                     blocked.insert(item.conversation.clone());
                     report.needs_user += 1;
                     continue;
                 }
-                OutboxState::Pending => {}
+                Visit::Wait => {
+                    report.waiting += 1;
+                    continue;
+                }
+                Visit::Send => {}
             }
-            if blocked.contains(&item.conversation) {
-                report.waiting += 1;
-                continue;
+            if self.outbox_item(&item.local_id).await.is_err() {
+                continue; // Discarded since the flush began.
             }
             item.state = OutboxState::Sending;
             item.attempts += 1;
@@ -475,30 +483,22 @@ impl SyncEngine {
                 reply_to: item.reply_to.clone(),
                 attachments: vec![],
             };
-            match self.client.send(&item.conversation, draft).await {
-                Ok(message) => {
-                    item.state = OutboxState::Sent { message };
-                    report.sent += 1;
-                }
-                Err(error) => {
-                    blocked.insert(item.conversation.clone());
-                    item.state = if error.delivery == Delivery::Unknown {
-                        report.needs_user += 1;
-                        OutboxState::Unknown
-                    } else if error.retryable
-                        || matches!(
-                            error.code,
-                            ErrorCode::Network | ErrorCode::Timeout | ErrorCode::RateLimited
-                        )
-                    {
-                        report.waiting += 1;
-                        OutboxState::Pending
-                    } else {
-                        report.needs_user += 1;
-                        OutboxState::Failed { code: error.code }
-                    };
-                }
+            let result = self.client.send(&item.conversation, draft).await;
+            let settled = outbox::settle(&outcome(&result));
+            if outbox::holds_back(&settled) {
+                blocked.insert(item.conversation.clone());
             }
+            match settled {
+                Phase::Sent => report.sent += 1,
+                Phase::Pending => report.waiting += 1,
+                _ => report.needs_user += 1,
+            }
+            item.state = match (settled, result) {
+                (Phase::Sent, Ok(message)) => OutboxState::Sent { message },
+                (Phase::Pending, _) => OutboxState::Pending,
+                (Phase::Failed, Err(error)) => OutboxState::Failed { code: error.code },
+                _ => OutboxState::Unknown,
+            };
             self.put_outbox(&item).await?;
         }
         Ok(report)
@@ -507,7 +507,7 @@ impl SyncEngine {
     /// The user chose to send a failed or unknown item again.
     pub async fn retry_send(&self, local_id: &str) -> Result<()> {
         let mut item = self.outbox_item(local_id).await?;
-        if !matches!(item.state, OutboxState::Failed { .. } | OutboxState::Unknown) {
+        if !outbox::may_retry(&phase(&item.state)) {
             return Err(MessagingError::new(ErrorCode::Invalid));
         }
         item.state = OutboxState::Pending;
@@ -518,6 +518,15 @@ impl SyncEngine {
     pub async fn discard_send(&self, local_id: &str) -> Result<()> {
         self.outbox_item(local_id).await?;
         self.remove_outbox(local_id).await
+    }
+
+    /// Drop a sent item once its message is stored.
+    async fn clear_stored(&self, item: &OutboxItem) -> Result<()> {
+        let OutboxState::Sent { message } = &item.state else { return Ok(()) };
+        if self.store.message(&self.account, &item.conversation, message).await?.is_some() {
+            self.remove_outbox(&item.local_id).await?;
+        }
+        Ok(())
     }
 
     async fn outbox_item(&self, local_id: &str) -> Result<OutboxItem> {
@@ -548,21 +557,27 @@ fn local_id(now: chrono::DateTime<Utc>) -> String {
     format!("local-{}-{}", now.timestamp_micros(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Insert `run` and merge every pair of ranges that overlap. Kept oldest
-/// first.
-pub fn merge_ranges(mut ranges: Vec<HeldRange>, run: HeldRange) -> Vec<HeldRange> {
-    ranges.push(run);
-    ranges.sort_by(|a, b| a.oldest.cmp(&b.oldest));
-    let mut out: Vec<HeldRange> = vec![];
-    for range in ranges {
-        match out.last_mut() {
-            Some(last) if range.oldest <= last.newest => {
-                if range.newest > last.newest {
-                    last.newest = range.newest;
-                }
-            }
-            _ => out.push(range),
-        }
+pub(crate) fn phase(state: &OutboxState) -> Phase {
+    match state {
+        OutboxState::Pending => Phase::Pending,
+        OutboxState::Sending => Phase::Sending,
+        OutboxState::Sent { .. } => Phase::Sent,
+        OutboxState::Failed { .. } => Phase::Failed,
+        OutboxState::Unknown => Phase::Unknown,
     }
-    out
+}
+
+fn outcome(result: &Result<MessageId>) -> Outcome {
+    let (maybe_delivered, temporary) = match result {
+        Ok(_) => (true, false),
+        Err(error) => (
+            error.delivery == Delivery::Unknown,
+            error.retryable
+                || matches!(
+                    error.code,
+                    ErrorCode::Network | ErrorCode::Timeout | ErrorCode::RateLimited
+                ),
+        ),
+    };
+    Outcome { accepted: result.is_ok(), maybe_delivered, temporary }
 }
