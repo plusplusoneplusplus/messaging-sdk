@@ -56,6 +56,20 @@ impl Endpoint {
     }
 }
 
+/// Fills a route's `{braces}` in order, encoding each value.
+pub fn route(pattern: &str, values: &[&str]) -> String {
+    let mut out = String::new();
+    let mut values = values.iter();
+    for part in pattern.split('/').skip(1) {
+        out.push('/');
+        match part.starts_with('{').then(|| values.next()).flatten() {
+            Some(value) => out.push_str(&segment(value)),
+            None => out.push_str(part),
+        }
+    }
+    out
+}
+
 /// Percent-encodes one path segment.
 pub fn segment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

@@ -85,7 +85,8 @@ impl EventStream {
     }
 }
 
-/// Adapter side of an [`EventStream`]. Never blocks the network task.
+/// Adapter side of an [`EventStream`]. [`Self::send`] never blocks
+/// the network task.
 #[derive(Clone)]
 pub struct EventSender {
     sender: mpsc::Sender<Event>,
@@ -105,6 +106,12 @@ impl EventSender {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.sender.try_send(event) {
             self.overflowed.store(true, Ordering::Release);
         }
+    }
+    /// Waits for room instead of dropping the event. For networks that hold
+    /// events until they are confirmed and have no history to re-read.
+    /// `false` when the stream is gone.
+    pub async fn deliver(&self, event: Event) -> bool {
+        self.sender.send(event).await.is_ok()
     }
     pub fn is_closed(&self) -> bool {
         self.sender.is_closed()
