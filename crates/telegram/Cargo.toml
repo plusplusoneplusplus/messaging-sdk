@@ -1,0 +1,30 @@
+[package]
+name = "telegram"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
+publish = false
+description = "Telegram bot client over the Bot API, behind messaging-core"
+
+[features]
+# A stateful Bot API server for tests (telegram::mock).
+mock = ["dep:axum", "dep:messaging-testkit"]
+
+[[test]]
+name = "telegram"
+required-features = ["mock"]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+messaging-core = { path = "../messaging-core" }
+messaging-connector = { path = "../messaging-connector" }
+messaging-http = { path = "../messaging-http" }
+messaging-testkit = { path = "../messaging-testkit", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
