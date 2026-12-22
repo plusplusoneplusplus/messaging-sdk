@@ -131,6 +131,28 @@ export declare class NativeMessagingImage {
   cancel(requestId: number): void
 }
 
+/** An in-memory Teams chat service whose account is `userId`. */
+export declare class NativeMockTeamsServer {
+  constructor(userId: string, displayName: string)
+  addUser(userId: string, displayName: string): void
+  /** `kind` is `oneOnOne`, `group` or `meeting`. Returns the chat id. */
+  createChat(kind: string, topic: string | undefined | null, members: Array<string>): string
+  /** Post `html` as `userId`. Returns the message id. */
+  postAs(userId: string, chatId: string, html: string): string
+  reactAs(userId: string, chatId: string, messageId: string, key: string): void
+  /** Answer the next request with `status` instead of doing it. */
+  failNext(status: number, retryAfterSeconds?: number | undefined | null): void
+  /** Every request fails with 401 from now on. */
+  signOut(): void
+  /** The chat's messages, oldest first. */
+  messages(chatId: string): Array<MockTeamsMessage>
+  readPosition(chatId: string): string | null
+  typingCount(chatId: string): number
+  /** The bytes of an uploaded image. */
+  image(imageId: string): Buffer | null
+  requests(): Array<MockTeamsRequest>
+}
+
 /** Native-owned continuation: no URL, token or cross-session reconstruction. */
 export declare class NativeTeamsIc3Cursor {}
 
@@ -139,6 +161,8 @@ export declare class NativeTeamsIc3Session {
   constructor(options: TeamsIc3SessionOptions, credentials: (arg: TeamsIc3CredentialRequest) => Promise<TeamsIc3Credential>)
   /** Pins trusted provider metadata without making a Teams request. */
   connect(credential: TeamsIc3Credential): TeamsIc3Account
+  /** Send every request to `server` instead of Teams. Call before `connect`. */
+  useMockServer(server: NativeMockTeamsServer): void
   dispose(): void
   request(requestId: number, request: TeamsIc3Request, timeoutMs?: number | undefined | null): Promise<TeamsIc3Result>
   /**
@@ -187,6 +211,27 @@ export interface MessagingOutboundMedia {
   filename: string
   mimeType: string
   caption?: string
+}
+
+export interface MockTeamsMessage {
+  id: string
+  /** The sender's user id. */
+  fromUserId?: string
+  content: string
+  messageType: string
+  rootMessageId?: string
+  deleted: boolean
+  edited: boolean
+  imageIds: Array<string>
+  /** The `properties.mentions` JSON the client sent. */
+  mentionsJson?: string
+}
+
+export interface MockTeamsRequest {
+  method: string
+  /** The endpoint, e.g. `PostMessage`; `None` for an unknown one. */
+  route?: string
+  status: number
 }
 
 export interface NativeMessagingEvent {

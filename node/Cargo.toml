@@ -10,7 +10,7 @@ description = "N-API bindings for messaging-sdk (Teams IC3 session, WhatsApp con
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-teams = { path = "../crates/teams", default-features = false, features = ["client"] }
+teams = { path = "../crates/teams", default-features = false, features = ["client", "mock"] }
 messaging-core = { path = "../crates/messaging-core" }
 messaging-connector = { path = "../crates/messaging-connector", features = ["napi"] }
 whatsapp = { path = "../crates/whatsapp" }

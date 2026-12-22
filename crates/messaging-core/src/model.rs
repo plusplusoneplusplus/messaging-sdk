@@ -281,6 +281,44 @@ impl Draft {
     }
 }
 
+/// One piece of a [`Draft`]'s text.
+#[derive(Clone, Copy)]
+pub enum Span<'a> {
+    Text(&'a str),
+    Mention(&'a Mention),
+}
+
+impl Draft {
+    /// The text cut at its mentions, for networks that send a mention as its
+    /// own token. Follows the mention rule above: a mention whose name is not
+    /// in the text comes first, with a space after it.
+    pub fn spans(&self) -> Vec<Span<'_>> {
+        let mut front = vec![];
+        let mut spans = vec![Span::Text(self.text.as_str())];
+        for mention in &self.mentions {
+            let label = format!("@{}", mention.display_name);
+            let found = spans.iter().enumerate().find_map(|(index, span)| match span {
+                Span::Text(text) => text.find(&label).map(|at| (index, *text, at)),
+                Span::Mention(_) => None,
+            });
+            match found {
+                Some((index, text, at)) => {
+                    let parts = [
+                        Span::Text(&text[..at]),
+                        Span::Mention(mention),
+                        Span::Text(&text[at + label.len()..]),
+                    ];
+                    spans.splice(index..=index, parts);
+                }
+                None => front.extend([Span::Mention(mention), Span::Text(" ")]),
+            }
+        }
+        front.extend(spans);
+        front.retain(|span| !matches!(span, Span::Text("")));
+        front
+    }
+}
+
 /// Opaque paging position. Only the client that issued it can read it back;
 /// it cannot be built or inspected by callers.
 #[derive(Clone)]

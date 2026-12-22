@@ -50,3 +50,22 @@ async fn overflow_drops_events_then_asks_for_reconcile() {
     drop(sender);
     assert!(stream.next().await.is_none());
 }
+
+#[test]
+fn spans_cut_the_text_at_its_mentions() {
+    let mention = |id: &str, name: &str| Mention { user: id.into(), display_name: name.into() };
+    let draft = Draft {
+        mentions: vec![mention("1", "Sam"), mention("2", "Ada"), mention("3", "Sam")],
+        ..Draft::text("hi @Sam and @Sam!")
+    };
+    let shown: Vec<String> = draft
+        .spans()
+        .iter()
+        .map(|span| match span {
+            Span::Text(text) => (*text).to_owned(),
+            Span::Mention(mention) => format!("<{}>", mention.user),
+        })
+        .collect();
+    assert_eq!(shown, ["<2>", " ", "hi ", "<1>", " and ", "<3>", "!"]);
+    assert!(Draft::text("").spans().is_empty());
+}

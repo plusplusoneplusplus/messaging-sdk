@@ -57,6 +57,8 @@ struct Lifetime {
     requests: Mutex<std::collections::HashMap<u32, CancellationToken>>,
     watch: Mutex<Option<Arc<watch::Watch>>>,
     engine: sync::EngineSlot,
+    /// Set by `useMockServer`: every request goes to this transport.
+    http: Mutex<Option<Arc<dyn teams::http::HttpTransport>>>,
 }
 
 impl Lifetime {
@@ -96,6 +98,10 @@ impl Lifetime {
         };
         *current = Some(session);
         Ok(result)
+    }
+
+    pub(super) fn transport(&self) -> Option<Arc<dyn teams::http::HttpTransport>> {
+        self.http.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn close(&self) {
@@ -155,12 +161,23 @@ impl NativeTeamsIc3Session {
         let ctx = self.lifetime.begin(self.options.timeout()).map_err(error)?;
         credential.expiry().map_err(error)?;
         let account = credential.account().map_err(error)?;
-        let session = TeamsClient::builder(self.credentials()?)
-            .ic3_region(self.region)
-            .build()
-            .map_err(error)?
-            .session(account);
+        let mut builder = TeamsClient::builder(self.credentials()?).ic3_region(self.region);
+        if let Some(http) = self.lifetime.transport() {
+            builder = builder.transport(http);
+        }
+        let session = builder.build().map_err(error)?.session(account);
         self.lifetime.publish(&ctx, session).map_err(error)
+    }
+
+    /// Send every request to `server` instead of Teams. Call before `connect`.
+    #[napi]
+    pub fn use_mock_server(&self, server: &mock::NativeMockTeamsServer) -> Result<()> {
+        if self.lifetime.started.load(Ordering::Acquire) {
+            return Err(error(teams::Error::new(ErrorCode::InvalidTarget)));
+        }
+        *self.lifetime.http.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Arc::new(server.server.clone()));
+        Ok(())
     }
 
     #[napi]
@@ -336,4 +353,5 @@ mod operation;
 
 mod watch;
 
+mod mock;
 mod sync;
