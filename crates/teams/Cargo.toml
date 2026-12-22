@@ -17,6 +17,10 @@ name = "cli"
 required-features = ["cli"]
 
 [[test]]
+name = "mock_server"
+required-features = ["mock"]
+
+[[test]]
 name = "client_adapter"
 required-features = ["client", "graph"]
 
@@ -26,6 +30,8 @@ graph = []
 cli = ["dep:clap", "tokio/signal"]
 # The messaging-core adapter (TeamsMessagingClient).
 client = ["dep:messaging-core"]
+# An in-memory Teams chat service (IC3 + AMS) for tests: teams::mock.
+mock = ["client"]
 
 [dependencies]
 clap = { version = "4", optional = true }

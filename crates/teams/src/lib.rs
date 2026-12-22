@@ -14,11 +14,14 @@ pub mod error;
 pub mod http;
 pub mod ic3;
 pub mod mcp;
+#[cfg(feature = "mock")]
+pub mod mock;
 pub mod models;
 mod normalize;
 pub mod notifications;
 pub mod oauth;
 pub mod session;
+pub mod wire;
 
 pub use client::{TeamsClient, TeamsClientBuilder};
 #[cfg(feature = "client")]

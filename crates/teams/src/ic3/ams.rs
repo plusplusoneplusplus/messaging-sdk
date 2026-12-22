@@ -12,7 +12,7 @@ use reqwest::{
     header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT},
     Method,
 };
-use serde_json::{json, Value};
+
 use std::{
     sync::Arc,
     time::{Duration, SystemTime},
@@ -258,14 +258,12 @@ impl AmsClient {
         let mut create =
             Url::parse(&format!("https://{upload_host}/v1/objects/")).map_err(|_| protocol())?;
         create.set_query(None);
-        let mut permissions = serde_json::Map::new();
-        permissions.insert(conversation.as_str().to_owned(), json!(["read"]));
-        let payload = json!({
-            "type": "pish/image",
-            "permissions": permissions,
-            "sharingMode": "Inline",
-            "filename": alt,
-        });
+        let payload = crate::wire::CreateObject {
+            kind: "pish/image".to_owned(),
+            permissions: [(conversation.as_str().to_owned(), vec!["read".to_owned()])].into(),
+            sharing_mode: "Inline".to_owned(),
+            filename: alt.clone(),
+        };
         let created = self
             .request(
                 credential,
@@ -279,12 +277,11 @@ impl AmsClient {
                 true,
             )
             .await?;
-        let created: Value = serde_json::from_slice(&created).map_err(|_| protocol())?;
-        let object_id = created["id"]
-            .as_str()
+        let created: crate::wire::CreatedObject =
+            serde_json::from_slice(&created).map_err(|_| protocol())?;
+        let object_id = Some(created.id)
             .filter(|id| valid_object_id(id))
-            .ok_or_else(protocol)?
-            .to_owned();
+            .ok_or_else(protocol)?;
         let mut content = Url::parse(&format!("https://{upload_host}/")).map_err(|_| protocol())?;
         content
             .path_segments_mut()
