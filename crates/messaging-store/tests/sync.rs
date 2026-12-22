@@ -254,6 +254,16 @@ async fn deletions_and_reactions_apply_to_stored_messages() {
         m.reactions.unwrap().into_iter().map(|r| (r.key, r.users.len())).collect();
     got.sort();
     assert_eq!(got, [("heart".to_owned(), 1), ("like".to_owned(), 1)]);
+    let removed = Event::ReactionRemoved {
+        conversation: c.clone(),
+        message: "m001".into(),
+        user: UserId::new("bo"),
+        key: "like".into(),
+    };
+    engine.apply_event(&removed).await.unwrap();
+    let m = store.message(&me(), &c, &"m001".into()).await.unwrap().unwrap();
+    let left: Vec<_> = m.reactions.unwrap().into_iter().map(|r| r.key).collect();
+    assert_eq!(left, ["heart"], "only the removed one goes");
 
     engine
         .apply_event(&Event::MessageDeleted { conversation: c.clone(), message: "m000".into() })

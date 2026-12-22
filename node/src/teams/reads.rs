@@ -45,6 +45,8 @@ pub struct TeamsIc3Message {
     pub chat_id: String,
     pub chat_kind: Option<String>,
     pub root_message_id: Option<String>,
+    /// The chat message this one quotes in reply.
+    pub quoted_message_id: Option<String>,
     pub message_id: String,
     pub created_at: String,
     pub modified_at: String,
@@ -76,6 +78,8 @@ pub struct TeamsIc3Attachment {
     pub url: Option<String>,
     /// Media-service object id of an inline image.
     pub object_id: Option<String>,
+    /// Id for the `downloadImage` request (inline images only).
+    pub attachment_id: Option<String>,
 }
 
 #[napi(object)]
@@ -232,6 +236,7 @@ pub(super) fn publish_message(chat: &ChatId, message: MessageDetail) -> TeamsIc3
         chat_id: chat.as_str().to_owned(),
         chat_kind: message.chat_kind.map(chat_kind),
         root_message_id: message.root_message_id.map(|id| id.as_str().to_owned()),
+        quoted_message_id: message.quoted_message_id.map(|id| id.as_str().to_owned()),
         message_id: metadata.reference.id().as_str().to_owned(),
         created_at: metadata.created_at.to_rfc3339(),
         modified_at: metadata.modified_at.to_rfc3339(),
@@ -250,6 +255,7 @@ pub(super) fn publish_message(chat: &ChatId, message: MessageDetail) -> TeamsIc3
             .attachments
             .into_iter()
             .map(|a| TeamsIc3Attachment {
+                attachment_id: a.download_id(),
                 kind: match a.kind {
                     teams::content::AttachmentKind::Image => "image",
                     teams::content::AttachmentKind::File => "file",

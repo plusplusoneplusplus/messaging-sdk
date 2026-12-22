@@ -7,20 +7,50 @@ use super::{
     Lifetime,
 };
 use napi::{
-    bindgen_prelude::{PromiseRaw, Reference},
+    bindgen_prelude::{Buffer, PromiseRaw, Reference},
     Env, Result,
 };
 use napi_derive::napi;
 use std::{sync::Arc, time::Duration};
 use teams::{
-    ic3::{Ic3Client, MessageTarget, ReactionKey, Region, WriteCredential},
-    ChatId, Delivery, ErrorCode, MessageBody, MessageId,
+    content::AttachmentRef,
+    ic3::{
+        AmsClient, Ic3Client, ImageUpload, MessageTarget, Quote, ReactionKey, Region, RichParts,
+        WriteCredential,
+    },
+    ChatId, Delivery, ErrorCode, Mention, MessageBody, MessageId, UserId,
 };
 
 #[napi(discriminant = "type", discriminant_case = "camelCase", object_to_js = false)]
 pub enum TeamsIc3Content {
     Text { value: String },
     Html { value: String },
+}
+
+/// A person to link in the message: the first `@displayName` in the text,
+/// or in front of it when the text does not name them.
+#[napi(object, object_to_js = false)]
+pub struct TeamsIc3Mention {
+    pub user_id: String,
+    pub display_name: String,
+}
+
+/// The message a chat reply quotes, as the caller has it.
+#[napi(object, object_to_js = false)]
+pub struct TeamsIc3Quote {
+    pub message_id: String,
+    pub author_id: Option<String>,
+    pub author_name: String,
+    /// Plain text; shortened to a preview.
+    pub preview: String,
+}
+
+/// An image shown inline: PNG, JPEG, GIF or WebP, at most 10 MB.
+#[napi(object, object_to_js = false)]
+pub struct TeamsIc3Image {
+    pub data: Buffer,
+    pub filename: String,
+    pub mime_type: String,
 }
 
 #[napi(discriminant = "kind", discriminant_case = "camelCase", object_to_js = false)]
@@ -37,6 +67,10 @@ pub enum TeamsIc3Request {
         conversation_id: String,
         thread_root_id: Option<String>,
         content: TeamsIc3Content,
+        mentions: Option<Vec<TeamsIc3Mention>>,
+        quote: Option<TeamsIc3Quote>,
+        /// Uploaded first; up to 10.
+        images: Option<Vec<TeamsIc3Image>>,
     },
     SetReaction {
         conversation_id: String,
@@ -47,6 +81,7 @@ pub enum TeamsIc3Request {
         conversation_id: String,
         message_id: String,
         content: TeamsIc3Content,
+        mentions: Option<Vec<TeamsIc3Mention>>,
     },
     DeleteMessage {
         conversation_id: String,
@@ -64,6 +99,12 @@ pub enum TeamsIc3Request {
         conversation_id: String,
         up_to_message_id: String,
     },
+    /// One inline image by a message attachment's `attachmentId`.
+    DownloadImage {
+        attachment_id: String,
+        /// Default and maximum 16 MB.
+        max_bytes: Option<u32>,
+    },
 }
 #[napi(discriminant = "kind", discriminant_case = "camelCase", object_from_js = false)]
 pub enum TeamsIc3Result {
@@ -76,24 +117,52 @@ pub enum TeamsIc3Result {
     ReactionRemoved {},
     TypingSent {},
     ReadMarked {},
+    ImageDownloaded { data: Buffer },
 }
 
 enum Request {
     Read(Collection, Option<teams::Cursor>),
-    Send(MessageTarget, MessageBody),
+    Send(MessageTarget, MessageBody, Option<Quote>, Vec<ImageUpload>),
     React(ChatId, MessageId, ReactionKey),
     Edit(ChatId, MessageId, MessageBody),
     Delete(ChatId, MessageId),
     Unreact(ChatId, MessageId, ReactionKey),
     Typing(ChatId),
     MarkRead(ChatId, MessageId),
+    Download(Option<String>, String, usize),
 }
 
-fn body(content: TeamsIc3Content) -> MessageBody {
-    match content {
+const MAX_DOWNLOAD: usize = 16 * 1024 * 1024;
+
+fn body(
+    content: TeamsIc3Content,
+    mentions: Option<Vec<TeamsIc3Mention>>,
+) -> teams::Result<MessageBody> {
+    let mut body = match content {
         TeamsIc3Content::Text { value } => MessageBody::text(value),
         TeamsIc3Content::Html { value } => MessageBody::html(value),
+    };
+    body.mentions = mentions
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| Ok(Mention { user: UserId::new(m.user_id)?, display_name: m.display_name }))
+        .collect::<teams::Result<_>>()?;
+    Ok(body)
+}
+
+fn images(images: Option<Vec<TeamsIc3Image>>) -> teams::Result<Vec<ImageUpload>> {
+    let images = images.unwrap_or_default();
+    if images.len() > teams::ic3::MAX_IMAGES {
+        return Err(teams::Error::new(ErrorCode::Limit));
     }
+    Ok(images
+        .into_iter()
+        .map(|i| ImageUpload {
+            bytes: i.data.to_vec(),
+            filename: i.filename,
+            mime_type: i.mime_type,
+        })
+        .collect())
 }
 impl Request {
     fn new(request: TeamsIc3Request, read: &RequestState) -> teams::Result<Self> {
@@ -109,14 +178,33 @@ impl Request {
                     cursor,
                 )
             }
-            TeamsIc3Request::SendMessage { conversation_id, thread_root_id, content } => {
+            TeamsIc3Request::SendMessage {
+                conversation_id,
+                thread_root_id,
+                content,
+                mentions,
+                quote,
+                images: uploads,
+            } => {
+                let quote = quote
+                    .map(|q| {
+                        Ok::<_, teams::Error>(Quote {
+                            message_id: MessageId::new(q.message_id)?,
+                            author: q.author_id.map(UserId::new).transpose()?,
+                            author_name: q.author_name,
+                            preview: q.preview,
+                        })
+                    })
+                    .transpose()?;
                 return Ok(Self::Send(
                     MessageTarget {
                         conversation_id: ChatId::new(conversation_id)?,
                         thread_root_id: thread_root_id.map(MessageId::new).transpose()?,
                     },
-                    body(content),
-                ))
+                    body(content, mentions)?,
+                    quote,
+                    images(uploads)?,
+                ));
             }
             TeamsIc3Request::SetReaction { conversation_id, message_id, reaction } => {
                 return Ok(Self::React(
@@ -125,12 +213,18 @@ impl Request {
                     ReactionKey::new(reaction)?,
                 ))
             }
-            TeamsIc3Request::EditMessage { conversation_id, message_id, content } => {
+            TeamsIc3Request::EditMessage { conversation_id, message_id, content, mentions } => {
                 return Ok(Self::Edit(
                     ChatId::new(conversation_id)?,
                     MessageId::new(message_id)?,
-                    body(content),
+                    body(content, mentions)?,
                 ))
+            }
+            TeamsIc3Request::DownloadImage { attachment_id, max_bytes } => {
+                let (host, object) = AttachmentRef::parse_download_id(&attachment_id)
+                    .ok_or_else(|| teams::Error::new(ErrorCode::InvalidTarget))?;
+                let max = max_bytes.map(|n| n as usize).unwrap_or(MAX_DOWNLOAD).min(MAX_DOWNLOAD);
+                return Ok(Self::Download(host.map(str::to_owned), object.to_owned(), max));
             }
             TeamsIc3Request::DeleteMessage { conversation_id, message_id } => {
                 return Ok(Self::Delete(ChatId::new(conversation_id)?, MessageId::new(message_id)?))
@@ -182,7 +276,7 @@ pub(super) fn request<'env>(
     }
     let read = RequestState::new(lifetime.clone(), timeout).map_err(error)?;
     let request = Request::new(request, &read).map_err(error)?;
-    let write = !matches!(request, Request::Read(..));
+    let write = !matches!(request, Request::Read(..) | Request::Download(..));
     {
         let mut requests =
             lifetime.requests.lock().map_err(|_| error(teams::Error::new(ErrorCode::Closed)))?;
@@ -259,12 +353,41 @@ impl Request {
                 };
                 let client = Ic3Client::new(region)?;
                 match request {
-                    Request::Send(target, body) => client
-                        .send_message(&target, body, &credential, &state.ctx)
+                    Request::Send(target, body, quote, uploads) => {
+                        for image in &uploads {
+                            image.validate()?;
+                        }
+                        let media = AmsClient::new(region)?;
+                        let mut images = Vec::with_capacity(uploads.len());
+                        for image in uploads {
+                            images.push(
+                                media
+                                    .upload_image(
+                                        &target.conversation_id,
+                                        image,
+                                        &credential,
+                                        &state.ctx,
+                                    )
+                                    .await?,
+                            );
+                        }
+                        client
+                            .send_rich(
+                                &target,
+                                body,
+                                RichParts { quote, images },
+                                &credential,
+                                &state.ctx,
+                            )
+                            .await
+                            .map(|receipt| TeamsIc3Result::Sent {
+                                message_id: receipt.message_id.as_str().into(),
+                            })
+                    }
+                    Request::Download(host, object, max) => AmsClient::new(region)?
+                        .download_image(&object, host.as_deref(), max, &credential, &state.ctx)
                         .await
-                        .map(|receipt| TeamsIc3Result::Sent {
-                            message_id: receipt.message_id.as_str().into(),
-                        }),
+                        .map(|bytes| TeamsIc3Result::ImageDownloaded { data: bytes.into() }),
                     Request::React(chat, message, reaction) => client
                         .set_reaction(&chat, &message, &reaction, &credential, &state.ctx)
                         .await

@@ -22,11 +22,20 @@ pub enum Event {
         conversation: ConversationId,
         message: MessageId,
     },
+    /// `user` added the `key` reaction. `None` means they have none left.
     ReactionChanged {
         conversation: ConversationId,
         message: MessageId,
         user: UserId,
         key: Option<String>,
+    },
+    /// `user` took back one reaction, on networks where a person can have
+    /// several on one message.
+    ReactionRemoved {
+        conversation: ConversationId,
+        message: MessageId,
+        user: UserId,
+        key: String,
     },
     Typing {
         conversation: ConversationId,

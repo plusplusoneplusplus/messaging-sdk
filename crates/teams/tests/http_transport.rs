@@ -1,7 +1,7 @@
 use reqwest::{header::HeaderMap, Method};
 use std::time::Duration;
 use teams::{
-    http::{HttpRequest, HttpTransport, ReqwestTransport, MAX_RESPONSE_BYTES},
+    http::{HttpRequest, HttpTransport, ReqwestTransport, MAX_TRANSPORT_BYTES},
     ErrorCode,
 };
 use tokio::{
@@ -55,7 +55,7 @@ async fn native_http_rejects_oversized_success_before_reading_body() {
             .write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    MAX_RESPONSE_BYTES + 1
+                    MAX_TRANSPORT_BYTES + 1
                 )
                 .as_bytes(),
             )

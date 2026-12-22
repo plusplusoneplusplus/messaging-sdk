@@ -63,6 +63,8 @@ enum AuthorRow {
 
 #[derive(Serialize, Deserialize)]
 struct AttachmentRow {
+    #[serde(default)]
+    id: Option<String>,
     kind: String,
     #[serde(default)]
     name: Option<String>,
@@ -121,6 +123,7 @@ impl From<&Message> for MessageRow {
                 .attachments
                 .iter()
                 .map(|a| AttachmentRow {
+                    id: a.id.clone(),
                     kind: kind_name(a.kind).into(),
                     name: a.name.clone(),
                     mime_type: a.mime_type.clone(),
@@ -160,6 +163,7 @@ impl From<MessageRow> for Message {
             .attachments
             .into_iter()
             .map(|a| Attachment {
+                id: a.id,
                 kind: kind_of(&a.kind),
                 name: a.name,
                 mime_type: a.mime_type,

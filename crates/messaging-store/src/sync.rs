@@ -294,6 +294,26 @@ impl SyncEngine {
         Ok(fetched.len())
     }
 
+    /// Change the reactions of a held message; one that is not held is skipped.
+    async fn live_reactions(
+        &self,
+        conversation: &ConversationId,
+        message: &MessageId,
+        change: impl FnOnce(&mut Vec<Reaction>),
+    ) -> Result<()> {
+        let Some(mut stored) = self.store.message(&self.account, conversation, message).await?
+        else {
+            return Ok(());
+        };
+        let mut reactions = stored.reactions.take().unwrap_or_default();
+        change(&mut reactions);
+        reactions.retain(|r| !r.users.is_empty());
+        stored.reactions = Some(reactions);
+        let mut txn = self.store.transaction(&self.account).await?;
+        txn.upsert_messages(&[stored]).await?;
+        txn.commit().await
+    }
+
     /// Apply one live event. Events that mean something was missed mark
     /// conversations stale for the next [`Self::sync_once`].
     pub async fn apply_event(&self, event: &Event) -> Result<()> {
@@ -306,13 +326,7 @@ impl SyncEngine {
                 txn.commit().await
             }
             Event::ReactionChanged { conversation, message, user, key } => {
-                let Some(mut stored) =
-                    self.store.message(&self.account, conversation, message).await?
-                else {
-                    return Ok(());
-                };
-                let mut reactions = stored.reactions.take().unwrap_or_default();
-                match key {
+                self.live_reactions(conversation, message, |reactions| match key {
                     Some(key) => match reactions.iter_mut().find(|r| &r.key == key) {
                         Some(r) if !r.users.contains(user) => r.users.push(user.clone()),
                         Some(_) => {}
@@ -320,17 +334,17 @@ impl SyncEngine {
                             reactions.push(Reaction { key: key.clone(), users: vec![user.clone()] })
                         }
                     },
-                    None => {
-                        for r in &mut reactions {
-                            r.users.retain(|u| u != user);
-                        }
+                    None => reactions.iter_mut().for_each(|r| r.users.retain(|u| u != user)),
+                })
+                .await
+            }
+            Event::ReactionRemoved { conversation, message, user, key } => {
+                self.live_reactions(conversation, message, |reactions| {
+                    for r in reactions.iter_mut().filter(|r| &r.key == key) {
+                        r.users.retain(|u| u != user);
                     }
-                }
-                reactions.retain(|r| !r.users.is_empty());
-                stored.reactions = Some(reactions);
-                let mut txn = self.store.transaction(&self.account).await?;
-                txn.upsert_messages(&[stored]).await?;
-                txn.commit().await
+                })
+                .await
             }
             Event::Read { conversation, user, up_to } if *user == self.account.user => {
                 let Some(mut row) = self.store.conversation(&self.account, conversation).await?

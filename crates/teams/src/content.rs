@@ -31,6 +31,35 @@ pub struct AttachmentRef {
     pub object_id: Option<String>,
 }
 
+impl AttachmentRef {
+    /// `ams/<media host or empty>/<object id>` for an inline image that
+    /// [`crate::Session::ic3_download_image`] can fetch; `None` for files
+    /// (they open by link).
+    pub fn download_id(&self) -> Option<String> {
+        if self.kind != AttachmentKind::Image {
+            return None;
+        }
+        let object = self.object_id.as_deref()?;
+        let host = self
+            .url
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .filter(|h| crate::ic3::media_host(h))
+            .unwrap_or("");
+        Some(format!("ams/{host}/{object}"))
+    }
+
+    /// Splits a [`Self::download_id`] into (media host, object id).
+    pub fn parse_download_id(id: &str) -> Option<(Option<&str>, &str)> {
+        let mut parts = id.splitn(3, '/');
+        let (Some("ams"), Some(host), Some(object)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        Some(((!host.is_empty()).then_some(host), object))
+    }
+}
+
 /// One reaction and who added it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReactionRef {
@@ -166,6 +195,32 @@ pub(crate) fn inline_images(html: &str) -> Vec<AttachmentRef> {
     out
 }
 
+/// A chat reply's quote (`<blockquote itemtype=".../Reply" itemid="<id>">`):
+/// the quoted message id and the HTML without the quote. `None` when the
+/// message quotes nothing.
+pub(crate) fn split_quote(html: &str) -> Option<(String, String)> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    loop {
+        let start = from + lower[from..].find("<blockquote")?;
+        let len = lower[start..].find('>')?;
+        let tag = &html[start..start + len];
+        from = start + len;
+        let reply =
+            attribute(tag, "itemtype").is_some_and(|t| t.ends_with("schema.skype.com/Reply"));
+        let id = attribute(tag, "itemid").filter(|id| {
+            !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+        });
+        let (true, Some(id)) = (reply, id) else {
+            continue;
+        };
+        let close = from + lower[from..].find("</blockquote>")?;
+        let end = close + "</blockquote>".len();
+        let rest = html[end..].trim_start();
+        return Some((id.to_owned(), format!("{}{}", &html[..start], rest)));
+    }
+}
+
 /// Reactions from `properties.emotions`; `None` when IC3 sent none or an
 /// unreadable shape (unknown, not "no reactions").
 pub(crate) fn reactions(properties: &Value) -> Option<Vec<ReactionRef>> {
@@ -230,6 +285,20 @@ mod tests {
         assert!(files[1].url.is_none());
         assert!(super::files(&json!({"files": "not json"})).is_empty());
         assert!(super::files(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn reply_quotes_are_split_from_the_text() {
+        let html = r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1790000000001"><strong itemprop="mri" itemid="8:orgid:u">Ann</strong><p itemprop="preview">hi</p></blockquote> <p>sure</p>"#;
+        let (id, rest) = split_quote(html).unwrap();
+        assert_eq!(id, "1790000000001");
+        assert_eq!(rest, "<p>sure</p>");
+        assert!(split_quote("<blockquote>plain quote</blockquote>ok").is_none());
+        assert!(split_quote(
+            r#"<blockquote itemtype="http://schema.skype.com/Reply" itemid="x1">q</blockquote>"#
+        )
+        .is_none());
+        assert!(split_quote("<p>no quote</p>").is_none());
     }
 
     #[test]

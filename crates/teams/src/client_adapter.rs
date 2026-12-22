@@ -6,7 +6,7 @@
 //! Trouter change hints: the UI re-reads a conversation on
 //! `ConversationChanged` and everything on `Reconcile`.
 
-use crate::ic3::ReactionKey;
+use crate::ic3::{ImageUpload, Quote, ReactionKey, RichParts, IMAGE_TYPES, MAX_IMAGES};
 use crate::notifications::{
     ChangeHint, NotificationOptions, ReconcileReason as TeamsReconcile, WebSocketConnector,
 };
@@ -66,6 +66,66 @@ impl TeamsMessagingClient {
         self.session
             .conversation(self.backend, target)
             .map_err(map_error)
+    }
+}
+
+impl TeamsMessagingClient {
+    async fn send_ic3_chat(
+        &self,
+        conversation: &ConversationId,
+        chat: &ChatId,
+        body: MessageBody,
+        draft: &Draft,
+    ) -> Result<MessageId> {
+        let uploads = images(draft)?;
+        let quote = match &draft.reply_to {
+            Some(id) => Some(self.quote(conversation, id).await?),
+            None => None,
+        };
+        // One deadline per image: uploads are the slow part.
+        let mut images = Vec::with_capacity(uploads.len());
+        for image in uploads {
+            images.push(
+                self.session
+                    .ic3_upload_image(chat, image, &ctx())
+                    .await
+                    .map_err(map_error)?,
+            );
+        }
+        let target = crate::ic3::MessageTarget {
+            conversation_id: chat.clone(),
+            thread_root_id: None,
+        };
+        self.session
+            .ic3_send_rich(&target, body, RichParts { quote, images }, &ctx())
+            .await
+            .map(|m| MessageId::new(m.id().as_str()))
+            .map_err(map_error)
+    }
+
+    /// The quote block for a chat reply: author and a short text preview.
+    async fn quote(&self, conversation: &ConversationId, id: &MessageId) -> Result<Quote> {
+        let reference = self.reference(conversation)?;
+        let id = TeamsMessageId::new(id.as_str()).map_err(|_| invalid())?;
+        let message = self
+            .session
+            .message_ref(&reference, id.clone())
+            .map_err(map_error)?;
+        let detail = self
+            .session
+            .detail(&message, &ctx())
+            .await
+            .map_err(map_error)?;
+        let author = match detail.metadata.author {
+            Some(TeamsAuthor::User(user)) => Some(user),
+            _ => None,
+        };
+        Ok(Quote {
+            message_id: id,
+            author,
+            author_name: detail.sender_name.unwrap_or_default(),
+            preview: detail.text,
+        })
     }
 }
 
@@ -203,13 +263,15 @@ pub fn to_message(detail: MessageDetail, conversation: &ConversationId, me: &str
             .collect()
     });
     out.reply_to = detail
-        .root_message_id
+        .quoted_message_id
+        .or(detail.root_message_id)
         .filter(|root| root.as_str() != id)
         .map(|root| MessageId::new(root.as_str()));
     out.attachments = detail
         .attachments
         .into_iter()
         .map(|a| Attachment {
+            id: a.download_id(),
             kind: match a.kind {
                 crate::content::AttachmentKind::Image => AttachmentKind::Image,
                 crate::content::AttachmentKind::File => AttachmentKind::File,
@@ -250,10 +312,30 @@ pub fn to_conversation(chat: Chat, me: &str) -> Conversation {
     out
 }
 
-fn body(draft: &Draft) -> Result<MessageBody> {
-    if !draft.attachments.is_empty() {
-        return Err(MessagingError::new(ErrorCode::Unsupported));
+/// Images for an IC3 chat send, checked before any network call.
+fn images(draft: &Draft) -> Result<Vec<ImageUpload>> {
+    if draft.attachments.len() > MAX_IMAGES {
+        return Err(MessagingError::new(ErrorCode::SizeLimit));
     }
+    draft
+        .attachments
+        .iter()
+        .map(|a| {
+            if !IMAGE_TYPES.contains(&a.mime_type.as_str()) {
+                return Err(MessagingError::new(ErrorCode::Unsupported));
+            }
+            let image = ImageUpload {
+                bytes: a.bytes.clone(),
+                filename: a.filename.clone(),
+                mime_type: a.mime_type.clone(),
+            };
+            image.validate().map_err(map_error)?;
+            Ok(image)
+        })
+        .collect()
+}
+
+fn body(draft: &Draft) -> Result<MessageBody> {
     let mut body = if draft.html {
         MessageBody::html(&draft.text)
     } else {
@@ -338,7 +420,11 @@ impl MessagingClient for TeamsMessagingClient {
                 || self.session.supports(Operation::ChannelSend)
                 || ic3,
             html: true,
-            reply: self.session.supports(Operation::ChannelReply),
+            mentions: ic3,
+            reply: self.session.supports(Operation::ChannelReply) || ic3,
+            attachments_send: ic3,
+            attachments_receive: open && self.backend == Backend::Ic3,
+            download_attachments: open && self.session.enabled(Backend::Ic3).is_ok(),
             react: self.session.supports(Operation::ChannelLike) || ic3,
             edit: ic3,
             delete: ic3,
@@ -452,10 +538,20 @@ impl MessagingClient for TeamsMessagingClient {
     }
 
     /// Chats and channels. A thread id, or `reply_to` on a channel, replies
-    /// under that root post. `reply_to` in a chat is unsupported.
+    /// under that root post. IC3 clients in chats: `reply_to` quotes that
+    /// message, mentions are linked, and image attachments (PNG, JPEG, GIF,
+    /// WebP; up to 10 of 10 MB) are shown inline. Other files are unsupported.
     async fn send(&self, conversation: &ConversationId, draft: Draft) -> Result<MessageId> {
         let body = body(&draft)?;
         let target = decode(conversation)?;
+        if let Target::Chat(chat) = &target {
+            if self.ic3_writes() {
+                return self.send_ic3_chat(conversation, chat, body, &draft).await;
+            }
+        }
+        if !draft.attachments.is_empty() {
+            return Err(MessagingError::new(ErrorCode::Unsupported));
+        }
         let root = match (&target, &draft.reply_to) {
             (
                 Target::Replies {
@@ -490,12 +586,6 @@ impl MessagingClient for TeamsMessagingClient {
                     .map_err(map_error)?;
                 self.session.reply(&parent, body, &ctx()).await
             }
-            None if self.ic3_writes() && matches!(target, Target::Chat(_)) => {
-                let Target::Chat(chat) = target else {
-                    unreachable!("matched above")
-                };
-                self.session.ic3_send_to_chat(&chat, body, &ctx()).await
-            }
             None => {
                 let destination = match target {
                     Target::Chat(chat) => Destination::Chat(chat),
@@ -506,6 +596,26 @@ impl MessagingClient for TeamsMessagingClient {
             }
         };
         sent.map(|m| MessageId::new(m.id().as_str()))
+            .map_err(map_error)
+    }
+
+    /// IC3 clients: inline images from chat messages, by the attachment id
+    /// [`to_message`] set. Files are opened by link instead.
+    async fn download_attachment(
+        &self,
+        _conversation: &ConversationId,
+        _message: &MessageId,
+        attachment: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
+        if self.session.enabled(Backend::Ic3).is_err() {
+            return Err(MessagingError::new(ErrorCode::Unsupported));
+        }
+        let (host, object) =
+            crate::content::AttachmentRef::parse_download_id(attachment).ok_or_else(invalid)?;
+        self.session
+            .ic3_download_image(object, host, max_bytes, &ctx())
+            .await
             .map_err(map_error)
     }
 
@@ -579,7 +689,7 @@ impl MessagingClient for TeamsMessagingClient {
         draft: Draft,
     ) -> Result<()> {
         let chat = self.ic3_chat(conversation)?;
-        if draft.reply_to.is_some() {
+        if draft.reply_to.is_some() || !draft.attachments.is_empty() {
             return Err(MessagingError::new(ErrorCode::Unsupported));
         }
         let body = body(&draft)?;

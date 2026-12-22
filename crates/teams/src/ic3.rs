@@ -7,8 +7,11 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+mod ams;
 mod writes;
-pub use writes::{Ic3Client, MessageReceipt, WriteCredential};
+pub(crate) use ams::media_host;
+pub use ams::{AmsClient, ImageUpload, InlineImage, IMAGE_TYPES, MAX_IMAGES, MAX_IMAGE_BYTES};
+pub use writes::{Ic3Client, MessageReceipt, Quote, RichParts, WriteCredential};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Region {
@@ -295,6 +298,17 @@ impl Session {
         body: MessageBody,
         ctx: &OperationContext,
     ) -> Result<MessageRef> {
+        self.ic3_send_rich(target, body, RichParts::default(), ctx)
+            .await
+    }
+    /// [`Self::ic3_send_message`] with a quote and uploaded inline images.
+    pub async fn ic3_send_rich(
+        &self,
+        target: &MessageTarget,
+        body: MessageBody,
+        parts: RichParts,
+        ctx: &OperationContext,
+    ) -> Result<MessageRef> {
         let reference = self.conversation(
             Backend::Ic3,
             Conversation::Chat(target.conversation_id.clone()),
@@ -310,7 +324,7 @@ impl Session {
             .wait(ctx, true, async {
                 Ok(self
                     .ic3_writer()?
-                    .send_message(target, body, &credential, ctx)
+                    .send_rich(target, body, parts, &credential, ctx)
                     .await)
             })
             .await??;
@@ -377,6 +391,56 @@ impl Session {
             ctx,
         )
         .await
+    }
+
+    /// Upload one image for `chat`, to send with [`Self::ic3_send_rich`].
+    /// Members of the chat can view it; nothing is posted yet.
+    pub async fn ic3_upload_image(
+        &self,
+        chat: &ChatId,
+        image: ImageUpload,
+        ctx: &OperationContext,
+    ) -> Result<InlineImage> {
+        image.validate()?;
+        self.conversation(Backend::Ic3, Conversation::Chat(chat.clone()))?;
+        let credential = self.ic3_credential(ctx).await?;
+        self.wait(ctx, true, async {
+            Ok(self
+                .ic3_media()?
+                .upload_image(chat, image, &credential, ctx)
+                .await)
+        })
+        .await?
+    }
+
+    /// The bytes of one inline image a chat message shows, by its media
+    /// object id and (when the message named one) media host.
+    pub async fn ic3_download_image(
+        &self,
+        object_id: &str,
+        host: Option<&str>,
+        max_bytes: usize,
+        ctx: &OperationContext,
+    ) -> Result<Vec<u8>> {
+        let credential = self.ic3_credential(ctx).await?;
+        self.wait(ctx, false, async {
+            Ok(self
+                .ic3_media()?
+                .download_image(object_id, host, max_bytes, &credential, ctx)
+                .await)
+        })
+        .await?
+    }
+
+    fn ic3_media(&self) -> Result<AmsClient> {
+        self.enabled(Backend::Ic3)?;
+        Ok(AmsClient::with_transport(
+            self.inner
+                .config
+                .region
+                .ok_or_else(|| Error::new(ErrorCode::Configuration))?,
+            self.inner.config.http.clone(),
+        ))
     }
 
     /// Edit one of the account's own chat messages.
@@ -634,10 +698,18 @@ pub(crate) fn normalize(
             })
             .collect::<Vec<_>>()
     });
+    let quote = raw["content"]
+        .as_str()
+        .filter(|_| kind == "RichText/Html" && !deleted)
+        .and_then(crate::content::split_quote);
+    let content = match &quote {
+        Some((_, rest)) => json!(rest),
+        None => raw["content"].clone(),
+    };
     let mut detail = normalize::graph(
         &json!({"id":id,"createdDateTime":created,"lastModifiedDateTime":modified.to_rfc3339(),
         "deletedDateTime":if deleted { json!(modified.to_rfc3339()) } else { Value::Null },
-        "from":from,"body":{"content":raw["content"],"contentType":if kind == "RichText/Html" { "html" } else { "text" }},
+        "from":from,"body":{"content":content,"contentType":if kind == "RichText/Html" { "html" } else { "text" }},
         "mentions":mentions}),
         reference,
     )?;
@@ -651,6 +723,7 @@ pub(crate) fn normalize(
             detail.attachments = attachments;
             detail.reactions = crate::content::reactions(properties);
         }
+        detail.quoted_message_id = quote.and_then(|(id, _)| MessageId::new(id).ok());
         detail.root_message_id = match raw.get("rootMessageId").filter(|value| !value.is_null()) {
             None => None,
             Some(value) => {

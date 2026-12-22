@@ -4,7 +4,10 @@ use reqwest::{header::HeaderMap, Method};
 use std::time::{Duration, SystemTime};
 use url::Url;
 
+/// Largest JSON response a caller accepts.
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Largest body [`ReqwestTransport`] reads: room for a full-size image.
+pub const MAX_TRANSPORT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Trusted transport boundary. Implementations must not log, persist, redirect, or replay
 /// requests. An injected transport receives credentials and transient bodies.
@@ -64,7 +67,7 @@ impl HttpTransport for ReqwestTransport {
         }
         if response
             .content_length()
-            .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+            .is_some_and(|n| n > MAX_TRANSPORT_BYTES as u64)
         {
             return Err(Error::new(ErrorCode::Limit));
         }
@@ -74,7 +77,7 @@ impl HttpTransport for ReqwestTransport {
             .await
             .map_err(|_| Error::new(ErrorCode::Network))?
         {
-            if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+            if chunk.len() > MAX_TRANSPORT_BYTES - body.len() {
                 return Err(Error::new(ErrorCode::Limit));
             }
             body.extend_from_slice(&chunk);
