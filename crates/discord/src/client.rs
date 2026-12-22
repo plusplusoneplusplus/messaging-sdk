@@ -1,14 +1,12 @@
 use crate::api::Api;
-use crate::wire::{
-    self, channel_type, message_type, route, routes, snowflake_time, Channel, Guild,
-};
+use crate::wire::{self, channel_type, message_type, routes, snowflake_time, Channel, Guild};
 use crate::{live, text};
 use messaging_core::{
     async_trait, Account, Attachment, AttachmentKind, Author, Body, Capabilities, Conversation,
     ConversationId, ConversationKind, Cursor, Draft, ErrorCode, EventStream, Mention, Message,
     MessageId, MessagingClient, MessagingError, Page, Reaction, Result, UserId,
 };
-use messaging_http::{multipart, Method};
+use messaging_http::{multipart, route, Method};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 

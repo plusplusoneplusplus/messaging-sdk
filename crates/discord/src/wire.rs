@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Paths under `https://discord.com/api/v10`, in axum's syntax for the mock.
-/// The client fills the braces with [`route`].
+/// The client fills the braces with [`messaging_http::route`].
 pub mod routes {
     pub const ME: &str = "/users/@me";
     pub const MY_CHANNELS: &str = "/users/@me/channels";
@@ -19,20 +19,6 @@ pub mod routes {
     pub const MY_REACTION: &str = "/channels/{channel}/messages/{message}/reactions/{emoji}/@me";
     pub const TYPING: &str = "/channels/{channel}/typing";
     pub const GATEWAY: &str = "/gateway/bot";
-}
-
-/// Fills a route's braces in order, encoding each value.
-pub fn route(pattern: &str, values: &[&str]) -> String {
-    let mut out = String::new();
-    let mut values = values.iter();
-    for part in pattern.split('/').skip(1) {
-        out.push('/');
-        match part.starts_with('{').then(|| values.next()).flatten() {
-            Some(value) => out.push_str(&messaging_http::segment(value)),
-            None => out.push_str(part),
-        }
-    }
-    out
 }
 
 /// The body of any refused request.
