@@ -4,7 +4,7 @@ use crate::{
         retry_after, HttpRequest, HttpResponse, HttpTransport, ReqwestTransport, MAX_RESPONSE_BYTES,
     },
     normalize::protocol,
-    *,
+    wire, *,
 };
 use chrono::Utc;
 use reqwest::{
@@ -186,18 +186,41 @@ impl Ic3Client {
         let now = Utc::now().to_rfc3339();
         let rendered = render(body, &parts)?;
         let content = rendered.content;
-        let mut payload = json!({
-            "id":"-1", "type":"Message", "conversationid":chat.as_str(),
-            "conversationLink":format!("blah/{}", chat.as_str()), "from":sender, "fromUserId":sender,
-            "composetime":now, "originalarrivaltime":now, "content":content, "messagetype":"RichText/Html",
-            "contenttype":"Text", "clientmessageid":(uuid::Uuid::new_v4().as_u128() as u64 & 0x7fff_ffff_ffff_ffff).to_string(),
-            "callId":"", "state":0, "version":"0", "amsreferences":rendered.ams_references,
-            "properties":{"importance":"","subject":"","title":"","cards":"[]","links":"[]","mentions":rendered.mentions,
-                "onbehalfof":null,"files":"[]","policyViolation":null,"formatVariant":"TEAMS"}
-        });
-        if let Some(name) = &credential.display_name {
-            payload["imdisplayname"] = json!(name);
-        }
+        let object = |value: Value| match value {
+            Value::Object(map) => map,
+            _ => unreachable!("object literal"),
+        };
+        let payload = wire::Message {
+            id: Some("-1".to_owned()),
+            conversationid: Some(chat.as_str().to_owned()),
+            from: Some(sender.clone()),
+            imdisplayname: credential.display_name.clone(),
+            content,
+            messagetype: wire::RICH_TEXT.to_owned(),
+            contenttype: Some("Text".to_owned()),
+            clientmessageid: Some(
+                (uuid::Uuid::new_v4().as_u128() as u64 & 0x7fff_ffff_ffff_ffff).to_string(),
+            ),
+            composetime: Some(now.clone()),
+            originalarrivaltime: Some(now),
+            version: Some("0".to_owned()),
+            root_message_id: None,
+            amsreferences: Some(rendered.ams_references),
+            properties: wire::MessageProperties {
+                mentions: Some(rendered.mentions),
+                files: Some("[]".to_owned()),
+                extra: object(
+                    json!({"importance":"","subject":"","title":"","cards":"[]","links":"[]",
+                    "onbehalfof":null,"policyViolation":null,"formatVariant":"TEAMS"}),
+                ),
+                ..Default::default()
+            },
+            extra: object(
+                json!({"type":"Message","conversationLink":format!("blah/{}", chat.as_str()),
+                "fromUserId":sender,"callId":"","state":0}),
+            ),
+        };
+        let payload = serde_json::to_value(&payload).expect("JSON value");
         let mut headers = HeaderMap::new();
         headers.insert(
             "behavioroverride",
@@ -237,7 +260,7 @@ fn html_content(body: MessageBody) -> String {
     }
 }
 
-const MENTION_TYPE: &str = "http://schema.skype.com/Mention";
+use wire::MENTION_TYPE;
 const MAX_PREVIEW: usize = 200;
 
 struct Rendered {
@@ -278,10 +301,13 @@ fn render(body: MessageBody, parts: &RichParts) -> Result<Rendered> {
             Some(at) => content.replace_range(at..at + needle.len(), &span),
             None => front.push(span),
         }
-        properties.push(json!({
-            "@type": MENTION_TYPE, "itemid": index.to_string(), "mri": mri(&mention.user)?,
-            "mentionType": "person", "displayName": mention.display_name,
-        }));
+        properties.push(wire::Mention {
+            kind: MENTION_TYPE.to_owned(),
+            itemid: index.to_string(),
+            mri: mri(&mention.user)?,
+            mention_type: "person".to_owned(),
+            display_name: mention.display_name.clone(),
+        });
     }
     if !front.is_empty() {
         content = format!("{} {content}", front.join(" "));
@@ -326,7 +352,7 @@ fn render(body: MessageBody, parts: &RichParts) -> Result<Rendered> {
     }
     Ok(Rendered {
         content,
-        mentions: Value::Array(properties).to_string(),
+        mentions: serde_json::to_string(&properties).expect("JSON value"),
         ams_references: parts.images.iter().map(|i| i.object_id.clone()).collect(),
     })
 }
@@ -357,11 +383,19 @@ impl Ic3Client {
             "messages",
             message.as_str(),
         ])?;
-        let payload = json!({
-            "id": message.as_str(), "conversationid": conversation.as_str(),
-            "content": rendered.content, "messagetype": "RichText/Html", "contenttype": "Text",
-            "properties": {"mentions": rendered.mentions}
-        });
+        let payload = serde_json::to_value(wire::Message {
+            id: Some(message.as_str().to_owned()),
+            conversationid: Some(conversation.as_str().to_owned()),
+            content: rendered.content,
+            messagetype: wire::RICH_TEXT.to_owned(),
+            contenttype: Some("Text".to_owned()),
+            properties: wire::MessageProperties {
+                mentions: Some(rendered.mentions),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .expect("JSON value");
         self.request(
             credential,
             Method::PUT,
@@ -417,7 +451,7 @@ impl Ic3Client {
             credential,
             Method::DELETE,
             url,
-            Some(json!({"emotions": {"key": reaction.as_str()}})),
+            Some(emotion(reaction, None)),
             HeaderMap::new(),
             ctx,
         )
@@ -440,7 +474,14 @@ impl Ic3Client {
             credential,
             Method::POST,
             url,
-            Some(json!({"content": "", "messagetype": "Control/Typing", "contenttype": "Application/Message"})),
+            Some(
+                serde_json::to_value(wire::Message {
+                    messagetype: wire::TYPING.to_owned(),
+                    contenttype: Some("Application/Message".to_owned()),
+                    ..Default::default()
+                })
+                .expect("JSON value"),
+            ),
             HeaderMap::new(),
             ctx,
         )
@@ -473,7 +514,12 @@ impl Ic3Client {
             credential,
             Method::PUT,
             url,
-            Some(json!({ "consumptionhorizon": horizon })),
+            Some(
+                serde_json::to_value(wire::HorizonUpdate {
+                    consumptionhorizon: horizon,
+                })
+                .expect("JSON value"),
+            ),
             HeaderMap::new(),
             ctx,
         )
@@ -507,13 +553,21 @@ impl Ic3Client {
             credential,
             Method::PUT,
             url,
-            Some(
-                json!({"emotions":{"key":reaction.as_str(),"value":Utc::now().timestamp_millis()}}),
-            ),
+            Some(emotion(reaction, Some(Utc::now().timestamp_millis()))),
             headers,
             ctx,
         )
         .await?;
         Ok(())
     }
+}
+
+fn emotion(reaction: &ReactionKey, value: Option<i64>) -> Value {
+    serde_json::to_value(wire::EmotionUpdate {
+        emotions: wire::EmotionKey {
+            key: reaction.as_str().to_owned(),
+            value,
+        },
+    })
+    .expect("JSON value")
 }
