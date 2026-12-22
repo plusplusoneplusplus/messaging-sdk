@@ -10,6 +10,8 @@ description = "Standalone WhatsApp connector backed by whatsapp-rust"
 [features]
 # The messaging-core adapter (WhatsAppClient).
 client = ["dep:messaging-core"]
+# An in-memory WhatsApp backend for tests: whatsapp::mock.
+mock = ["client"]
 
 [dependencies]
 messaging-connector = { path = "../messaging-connector" }
@@ -26,6 +28,10 @@ sha2 = "0.10"
 thiserror = "2"
 qrcode = { version = "0.14", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[[test]]
+name = "mock_client"
+required-features = ["mock"]
 
 [dev-dependencies]
 tempfile = "3"

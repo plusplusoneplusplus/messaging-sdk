@@ -5,7 +5,7 @@
 use crate::messaging::{failure, normalized};
 use crate::{
     ConnectorObserver, ConnectorOptions, ConnectorStatus, ConnectorUpdate, InboundImage,
-    InboundWAMessage, WhatsAppConnector, WhatsAppError, WhatsAppOutboundMedia,
+    InboundWAMessage, WhatsAppBackend, WhatsAppConnector, WhatsAppError, WhatsAppOutboundMedia,
 };
 use messaging_connector::{Mention as WireMention, SendOptions};
 use messaging_core::{
@@ -21,19 +21,30 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A WhatsApp linked device as a [`MessagingClient`]. Call [`start`](Self::start)
 /// and read [`events`](MessagingClient::events) for pairing codes and messages.
-pub struct WhatsAppClient {
-    connector: WhatsAppConnector,
+///
+/// `B` is the connection: the real [`WhatsAppConnector`] by default, or any
+/// [`WhatsAppBackend`], such as the test mock, through [`Self::with_backend`].
+pub struct WhatsAppClient<B: WhatsAppBackend = WhatsAppConnector> {
+    connector: B,
     events: Mutex<Option<EventStream>>,
 }
 
 impl WhatsAppClient {
     /// `capacity` bounds the event buffer; overflow becomes `Reconcile(Overflow)`.
     pub fn new(options: ConnectorOptions, capacity: usize) -> Self {
+        Self::with_backend(|observer| WhatsAppConnector::new(options, observer), capacity)
+    }
+}
+
+impl<B: WhatsAppBackend> WhatsAppClient<B> {
+    /// A client over another backend. `make` gets the observer the backend
+    /// must report messages, updates and status to.
+    pub fn with_backend(
+        make: impl FnOnce(Arc<dyn ConnectorObserver>) -> B,
+        capacity: usize,
+    ) -> Self {
         let (sender, stream) = EventStream::channel(capacity);
-        Self {
-            connector: WhatsAppConnector::new(options, Arc::new(Forwarder(sender))),
-            events: Mutex::new(Some(stream)),
-        }
+        Self { connector: make(Arc::new(Forwarder(sender))), events: Mutex::new(Some(stream)) }
     }
     pub async fn start(&self) -> Result<()> {
         self.connector.start().await.map_err(|e| failure(e, false))
@@ -41,8 +52,8 @@ impl WhatsAppClient {
     pub async fn stop(&self) {
         self.connector.stop().await
     }
-    /// The underlying connector, for WhatsApp-only operations.
-    pub fn connector(&self) -> &WhatsAppConnector {
+    /// The underlying connection, for WhatsApp-only operations.
+    pub fn connector(&self) -> &B {
         &self.connector
     }
 }
@@ -134,12 +145,12 @@ fn invalid() -> MessagingError {
 }
 
 #[async_trait]
-impl MessagingClient for WhatsAppClient {
+impl<B: WhatsAppBackend> MessagingClient for WhatsAppClient<B> {
     /// The id is the opaque paired-account key; empty until paired.
     fn account(&self) -> Account {
         Account {
             provider: WhatsAppConnector::PROVIDER,
-            id: UserId::new(self.connector.get_mirror_account_key().unwrap_or_default()),
+            id: UserId::new(self.connector.account_key().unwrap_or_default()),
             display_name: None,
         }
     }
