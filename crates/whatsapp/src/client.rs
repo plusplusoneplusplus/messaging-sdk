@@ -92,6 +92,7 @@ pub(crate) fn to_message(message: InboundWAMessage) -> Message {
         .images
         .into_iter()
         .map(|image| Attachment {
+            id: None,
             kind: AttachmentKind::Image,
             name: None,
             mime_type: Some(image.mime_type.clone()),

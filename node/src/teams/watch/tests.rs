@@ -76,6 +76,7 @@ fn live(
             },
             chat_kind: kind,
             root_message_id: None,
+            quoted_message_id: None,
             text: "synthetic   preview\ntext".into(),
             text_truncated: false,
             untrusted_html: None,

@@ -509,6 +509,7 @@ mod tests {
         assert_eq!(preview(&message("dm", "1", "a\u{7}b\tc")), "ab c");
         let mut image = message("dm", "1", "");
         image.attachments.push(Attachment {
+            id: None,
             kind: AttachmentKind::Image,
             name: None,
             mime_type: None,
