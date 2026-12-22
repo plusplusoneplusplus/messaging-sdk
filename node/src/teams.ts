@@ -10,6 +10,8 @@ export interface TeamsIc3CredentialProvider {
 export type TeamsIc3SessionOptions = Omit<Bindings.TeamsIc3SessionOptions, 'region'> & {
     region: 'amer' | 'emea' | 'apac';
     credentials: TeamsIc3CredentialProvider;
+    /** For tests: send every request to this in-memory Teams instead. */
+    mockServer?: MockTeamsServer;
 };
 export type TeamsIc3Cursor = Bindings.NativeTeamsIc3Cursor;
 export type TeamsIc3Chat = Readonly<Bindings.TeamsIc3Chat>;
@@ -85,7 +87,7 @@ export function decodeNativeTeamsError(error: unknown): never {
     throw new NativeTeamsError('Protocol', 'Unknown');
 }
 
-type TeamsAddon = Pick<typeof Bindings, 'NativeTeamsIc3Session'>;
+type TeamsAddon = Pick<typeof Bindings, 'NativeTeamsIc3Session'> & Partial<Pick<typeof Bindings, 'NativeMockTeamsServer'>>;
 export function loadNativeTeams(): TeamsAddon {
     const addon = loadNativeAddon() as Partial<TeamsAddon>;
     const session = addon.NativeTeamsIc3Session;
@@ -93,7 +95,44 @@ export function loadNativeTeams(): TeamsAddon {
         || !['connect', 'request', 'cancel', 'dispose', 'watch', 'unwatch', 'setNotifyPolicy', 'setChatMuted', 'chatViewed'].every(method => typeof Reflect.get(session.prototype, method) === 'function')) {
         throw new NativeAddonLoadError(`messaging-sdk: missing IC3 session capability. ${REBUILD_HINT}`);
     }
-    return { NativeTeamsIc3Session: session };
+    return { NativeTeamsIc3Session: session, NativeMockTeamsServer: addon.NativeMockTeamsServer };
+}
+
+export type MockTeamsMessage = Readonly<Bindings.MockTeamsMessage>;
+export type MockTeamsRequest = Readonly<Bindings.MockTeamsRequest>;
+
+/**
+ * An in-memory Teams chat service for tests, with real state (people, chats,
+ * messages, reactions, read positions, images). Pass it as a session's
+ * `mockServer`; the session's requests then go here. Live events (`watch`)
+ * are not mocked.
+ */
+export class MockTeamsServer {
+    /** @internal */
+    readonly native: Bindings.NativeMockTeamsServer;
+    constructor(userId: string, displayName: string) {
+        const Native = loadNativeTeams().NativeMockTeamsServer;
+        if (!Native) throw new NativeAddonLoadError(`messaging-sdk: missing mock Teams server. ${REBUILD_HINT}`);
+        this.native = new Native(userId, displayName);
+    }
+    addUser(userId: string, displayName: string): void { this.native.addUser(userId, displayName); }
+    /** Create a chat with the account and `members`; returns its id. */
+    createChat(kind: 'oneOnOne' | 'group' | 'meeting', topic: string | undefined, members: string[]): string {
+        return this.native.createChat(kind, topic, members);
+    }
+    /** Post `html` as another person; returns the message id. */
+    postAs(userId: string, chatId: string, html: string): string { return this.native.postAs(userId, chatId, html); }
+    reactAs(userId: string, chatId: string, messageId: string, key: string): void { this.native.reactAs(userId, chatId, messageId, key); }
+    /** Answer the next request with `status` instead of doing it. */
+    failNext(status: number, retryAfterSeconds?: number): void { this.native.failNext(status, retryAfterSeconds); }
+    /** Every request fails with 401 from now on. */
+    signOut(): void { this.native.signOut(); }
+    /** A chat's messages, oldest first. */
+    messages(chatId: string): MockTeamsMessage[] { return this.native.messages(chatId); }
+    readPosition(chatId: string): string | undefined { return this.native.readPosition(chatId) ?? undefined; }
+    typingCount(chatId: string): number { return this.native.typingCount(chatId); }
+    image(imageId: string): Buffer | undefined { return this.native.image(imageId) ?? undefined; }
+    requests(): MockTeamsRequest[] { return this.native.requests(); }
 }
 
 const WATCH_REQUEST_ID = 0;
@@ -114,7 +153,8 @@ export class TeamsIc3Session {
                 || (options.timeoutMs !== undefined && (!Number.isInteger(options.timeoutMs)
                     || options.timeoutMs < 100 || options.timeoutMs > 30_000))) throw new NativeTeamsError('Configuration');
             const owner = new WeakRef(this);
-            this.native = new (loadNativeTeams().NativeTeamsIc3Session)(options, async request => {
+            const { mockServer, ...nativeOptions } = options;
+            this.native = new (loadNativeTeams().NativeTeamsIc3Session)(nativeOptions, async request => {
                 const session = owner.deref();
                 // Request id 0 is the live-event watch, which asks for credentials on its own.
                 const pending = request.requestId === WATCH_REQUEST_ID ? session?.watching : session?.pending.get(request.requestId);
@@ -127,6 +167,7 @@ export class TeamsIc3Session {
                 pending!.credentialReady = true;
                 return credential;
             });
+            if (mockServer) this.native.useMockServer(mockServer.native);
         } catch (error) { decodeNativeTeamsError(error); }
     }
 

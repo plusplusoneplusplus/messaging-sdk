@@ -21,7 +21,8 @@ export type {
     MessagingInboundMessage, MessagingInboundImage, ImageDownloadOptions,
     MessagingPairingChallenge, MessagingWhatsAppMetadata, MessagingErrorCode, MessagingDelivery, WhatsAppConnectorOptions,
 } from './messaging';
-export { decodeNativeTeamsError, loadNativeTeams, NativeTeamsError, TeamsIc3Session } from './teams';
+export { decodeNativeTeamsError, loadNativeTeams, MockTeamsServer, NativeTeamsError, TeamsIc3Session } from './teams';
+export type { MockTeamsMessage, MockTeamsRequest } from './teams';
 export type {
     NativeTeamsDelivery, NativeTeamsErrorCode, TeamsIc3Account, TeamsIc3SessionOptions,
     TeamsIc3Credential, TeamsIc3CredentialProvider, TeamsIc3Request, TeamsIc3Result,
