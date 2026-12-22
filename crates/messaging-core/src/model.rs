@@ -192,6 +192,9 @@ pub trait AttachmentSource: Send + Sync {
 
 #[derive(Clone)]
 pub struct Attachment {
+    /// Opaque id for [`crate::MessagingClient::download_attachment`], when
+    /// the adapter can fetch the file later. Pass it back as is.
+    pub id: Option<String>,
     pub kind: AttachmentKind,
     pub name: Option<String>,
     pub mime_type: Option<String>,
@@ -257,6 +260,11 @@ pub struct OutboundAttachment {
 }
 
 /// What a user composes. Transient content: no `Debug`.
+///
+/// Mentions: an adapter links the first `@` + `display_name` in `text` to
+/// that person; a mention whose name is not in the text goes in front of it.
+/// `reply_to` quotes that message (a chat reply) or posts under it (a channel
+/// thread), as the network does replies.
 #[derive(Clone, Default)]
 pub struct Draft {
     pub text: String,

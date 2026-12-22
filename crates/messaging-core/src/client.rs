@@ -13,6 +13,9 @@ pub struct Capabilities {
     pub reply: bool,
     pub attachments_send: bool,
     pub attachments_receive: bool,
+    /// Received attachments can be fetched later by id with
+    /// [`MessagingClient::download_attachment`].
+    pub download_attachments: bool,
     pub edit: bool,
     pub delete: bool,
     pub react: bool,
@@ -124,6 +127,19 @@ pub trait MessagingClient: Send + Sync {
     }
 
     async fn presence(&self, _users: &[UserId]) -> Result<Vec<Presence>> {
+        unsupported()
+    }
+
+    /// Fetch one received attachment by the [`Attachment::id`] this adapter
+    /// issued, at most `max_bytes` (larger is `SizeLimit`). Works without the
+    /// message, so a client or store that kept only the id can show it.
+    async fn download_attachment(
+        &self,
+        _conversation: &ConversationId,
+        _message: &MessageId,
+        _attachment: &str,
+        _max_bytes: usize,
+    ) -> Result<Vec<u8>> {
         unsupported()
     }
 }

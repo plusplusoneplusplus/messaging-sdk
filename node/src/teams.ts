@@ -26,6 +26,7 @@ interface TeamsIc3ResultKinds {
     removeReaction: 'reactionRemoved';
     sendTyping: 'typingSent';
     markRead: 'readMarked';
+    downloadImage: 'imageDownloaded';
 }
 export type TeamsIc3Result<K extends TeamsIc3Request['kind']> = Extract<Bindings.TeamsIc3Result, {
     kind: TeamsIc3ResultKinds[K];

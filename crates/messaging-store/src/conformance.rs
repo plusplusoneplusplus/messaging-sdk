@@ -247,6 +247,7 @@ async fn download_handles_are_not_stored<S: MessageStore>(store: &S) {
     }
     let mut m = message("c", "m1", 0, "file");
     m.attachments.push(Attachment {
+        id: Some("att-1".into()),
         kind: AttachmentKind::File,
         name: Some("Plan.docx".into()),
         mime_type: None,
@@ -258,6 +259,7 @@ async fn download_handles_are_not_stored<S: MessageStore>(store: &S) {
     let got = store.message(&me(), &"c".into(), &"m1".into()).await.unwrap().unwrap();
     let a = &got.attachments[0];
     assert!(a.source.is_none(), "attachments: download handle not stored");
+    assert_eq!(a.id.as_deref(), Some("att-1"), "attachments: id kept for later download");
     assert_eq!(a.name.as_deref(), Some("Plan.docx"));
     assert_eq!(a.link.as_deref(), Some("https://example.com/plan"));
     assert_eq!(a.size, Some(10));
@@ -331,6 +333,7 @@ async fn search_finds_text_names_and_files<S: MessageStore>(store: &S) {
         rows.push(named);
         let mut file = message("c", "m4", 3, "");
         file.attachments.push(Attachment {
+            id: None,
             kind: AttachmentKind::File,
             name: Some("quarterly.xlsx".into()),
             mime_type: None,

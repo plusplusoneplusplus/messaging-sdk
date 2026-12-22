@@ -196,6 +196,8 @@ pub struct MessageDetail {
     pub metadata: MessageMetadata,
     pub chat_kind: Option<ChatKind>,
     pub root_message_id: Option<MessageId>,
+    /// The chat message this one quotes in reply (IC3 chats).
+    pub quoted_message_id: Option<MessageId>,
     pub text: String,
     pub text_truncated: bool,
     pub untrusted_html: Option<String>,
@@ -245,7 +247,11 @@ impl MessageBody {
         }
     }
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.content.trim().is_empty()
+        self.validate_parts(false)
+    }
+    /// `allow_empty`: the message carries other content (images).
+    pub(crate) fn validate_parts(&self, allow_empty: bool) -> Result<()> {
+        if (!allow_empty && self.content.trim().is_empty())
             || self.content.len() > 64 * 1024
             || self.mentions.len() > 100
             || self

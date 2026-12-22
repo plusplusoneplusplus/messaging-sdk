@@ -67,6 +67,8 @@ impl StoreAccount {
 
 #[napi(object, object_from_js = false)]
 pub struct StoredAttachment {
+    /// Opaque id for downloading the item, when the network can.
+    pub id: Option<String>,
     /// image, video, audio, file, sticker or link.
     pub kind: String,
     pub name: Option<String>,
@@ -199,6 +201,7 @@ pub(crate) fn to_message(m: Message) -> StoredMessage {
             .attachments
             .into_iter()
             .map(|a| StoredAttachment {
+                id: a.id,
                 kind: match a.kind {
                     K::Image => "image",
                     K::Video => "video",

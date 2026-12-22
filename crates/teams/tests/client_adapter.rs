@@ -36,6 +36,7 @@ struct Mock {
     urls: Mutex<Vec<String>>,
     writes: Mutex<Vec<(String, Value)>>,
     methods: Mutex<Vec<String>>,
+    headers: Mutex<Vec<HeaderMap>>,
 }
 #[async_trait]
 impl HttpTransport for Mock {
@@ -45,10 +46,12 @@ impl HttpTransport for Mock {
             .lock()
             .unwrap()
             .push(request.method.to_string());
+        self.headers.lock().unwrap().push(request.headers.clone());
         if let Some(body) = &request.body {
             self.writes.lock().unwrap().push((
                 request.method.to_string(),
-                serde_json::from_slice(body).unwrap(),
+                serde_json::from_slice(body)
+                    .unwrap_or_else(|_| json!(format!("{} raw bytes", body.len()))),
             ));
         }
         let (status, body) = self
@@ -57,10 +60,15 @@ impl HttpTransport for Mock {
             .unwrap()
             .pop_front()
             .expect("unexpected request");
+        // A string reply starting with RAW: is a non-JSON body.
+        let body = match body.as_str().and_then(|s| s.strip_prefix("RAW:")) {
+            Some(raw) => raw.as_bytes().to_vec(),
+            None => serde_json::to_vec(&body).unwrap(),
+        };
         Ok(HttpResponse {
             status,
             headers: HeaderMap::new(),
-            body: serde_json::to_vec(&body).unwrap(),
+            body,
         })
     }
 }
@@ -588,4 +596,232 @@ async fn ic3_messages_carry_files_inline_images_and_who_reacted() {
     assert_eq!(reactions.len(), 1);
     assert_eq!(reactions[0].key, "like");
     assert_eq!(reactions[0].users.len(), 1);
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic";
+
+fn chat_properties() -> (u16, Value) {
+    (
+        200,
+        json!({"id": "19:b@thread.v2",
+               "threadProperties": {"threadType": "chat", "productThreadType": "Chat"}}),
+    )
+}
+
+#[tokio::test]
+async fn ic3_chat_sends_link_mentions_quote_replies_and_show_images_inline() {
+    let other = "00000000-0000-0000-0000-0000000000aa";
+    let mut quoted = ic3_message("19:b@thread.v2", "1700000000100", other, "Text");
+    quoted["imdisplayname"] = json!("Ann Lee");
+    quoted["content"] = json!("the plan <draft>");
+    let (ic3, mock) = ic3_client(vec![
+        chat_properties(),
+        (200, quoted),
+        (201, json!({"id": "0-weu-d2-abc"})),
+        (201, json!({})),
+        (200, json!({"OriginalArrivalTime": "1700000000900"})),
+    ]);
+    let caps = ic3.capabilities();
+    assert!(caps.mentions && caps.reply && caps.attachments_send);
+    assert!(caps.attachments_receive && caps.download_attachments);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let mut draft = Draft::text("thanks @Ann Lee & @Bo");
+    draft.mentions = vec![
+        messaging_core::Mention {
+            user: messaging_core::UserId::new(other),
+            display_name: "Ann Lee".into(),
+        },
+        messaging_core::Mention {
+            user: messaging_core::UserId::new("00000000-0000-0000-0000-0000000000bb"),
+            display_name: "Cy".into(),
+        },
+    ];
+    draft.reply_to = Some(messaging_core::MessageId::new("1700000000100"));
+    draft.attachments = vec![messaging_core::OutboundAttachment {
+        bytes: PNG.to_vec(),
+        filename: "C:\\pics\\chart.png".into(),
+        mime_type: "image/png".into(),
+    }];
+    let sent = ic3.send(&chat, draft).await.unwrap();
+    assert_eq!(sent.as_str(), "1700000000900");
+
+    let urls = mock.urls.lock().unwrap().clone();
+    let methods = mock.methods.lock().unwrap().clone();
+    assert_eq!(
+        methods[2..],
+        ["POST".to_owned(), "PUT".to_owned(), "POST".to_owned()]
+    );
+    assert_eq!(
+        urls[2],
+        "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/"
+    );
+    assert_eq!(
+        urls[3],
+        "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/0-weu-d2-abc/content/imgpsh"
+    );
+    let headers = mock.headers.lock().unwrap().clone();
+    assert_eq!(headers[2]["authorization"], "Bearer synthetic-token");
+    assert!(headers[2]["user-agent"]
+        .to_str()
+        .unwrap()
+        .contains("Teams/"));
+    assert_eq!(headers[3]["content-type"], "application/octet-stream");
+
+    let writes = mock.writes.lock().unwrap().clone();
+    let create = &writes[0].1;
+    assert_eq!(create["type"], "pish/image");
+    assert_eq!(create["filename"], "chart.png");
+    assert_eq!(create["permissions"]["19:b@thread.v2"], json!(["read"]));
+    assert_eq!(writes[1].1, json!(format!("{} raw bytes", PNG.len())));
+    let message = &writes[2].1;
+    let content = message["content"].as_str().unwrap();
+    assert!(content.starts_with(
+        "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"1700000000100\">"
+    ));
+    assert!(content.contains(&format!(
+        "<strong itemprop=\"mri\" itemid=\"8:orgid:{other}\">Ann Lee</strong>"
+    )));
+    assert!(content.contains("<p itemprop=\"preview\">the plan &lt;draft&gt;</p>"));
+    // Ann is linked where the text names her; Cy is not named, so goes in front.
+    assert!(content.contains(
+        "</blockquote><span itemtype=\"http://schema.skype.com/Mention\" itemscope=\"\" itemid=\"1\">Cy</span> thanks \
+         <span itemtype=\"http://schema.skype.com/Mention\" itemscope=\"\" itemid=\"0\">Ann Lee</span> &amp; @Bo"
+    ));
+    assert!(content.ends_with(
+        "<p><img src=\"https://eu-api.asm.skype.com/v1/objects/0-weu-d2-abc/views/imgo\" \
+         itemtype=\"http://schema.skype.com/AMSImage\" itemscope=\"\" alt=\"chart.png\" \
+         id=\"x_0-weu-d2-abc\" itemid=\"0-weu-d2-abc\"></p>"
+    ));
+    assert_eq!(message["amsreferences"], json!(["0-weu-d2-abc"]));
+    let mentions: Value =
+        serde_json::from_str(message["properties"]["mentions"].as_str().unwrap()).unwrap();
+    assert_eq!(mentions[0]["mri"], format!("8:orgid:{other}"));
+    assert_eq!(mentions[0]["displayName"], "Ann Lee");
+    assert_eq!(mentions[1]["itemid"], "1");
+}
+
+#[tokio::test]
+async fn image_only_messages_need_no_text() {
+    let (ic3, mock) = ic3_client(vec![
+        (201, json!({"id": "0-weu-d2-abc"})),
+        (201, json!({})),
+        (200, json!({"OriginalArrivalTime": "1700000000900"})),
+    ]);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let mut draft = Draft::text("");
+    draft.attachments = vec![messaging_core::OutboundAttachment {
+        bytes: PNG.to_vec(),
+        filename: "a.png".into(),
+        mime_type: "image/png".into(),
+    }];
+    ic3.send(&chat, draft).await.unwrap();
+    let writes = mock.writes.lock().unwrap().clone();
+    assert!(writes[2].1["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("<p><img "));
+}
+
+#[tokio::test]
+async fn unsupported_attachments_fail_before_any_request() {
+    let (ic3, mock) = ic3_client(vec![]);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let send = |mime: &str, bytes: &[u8], count: usize| {
+        let mut draft = Draft::text("x");
+        draft.attachments = (0..count)
+            .map(|_| messaging_core::OutboundAttachment {
+                bytes: bytes.to_vec(),
+                filename: "f".into(),
+                mime_type: mime.into(),
+            })
+            .collect();
+        draft
+    };
+    let code = |r: messaging_core::Result<messaging_core::MessageId>| r.unwrap_err().code;
+    assert_eq!(
+        code(ic3.send(&chat, send("application/pdf", b"%PDF", 1)).await),
+        CoreCode::Unsupported
+    );
+    assert_eq!(
+        code(ic3.send(&chat, send("image/png", b"not png", 1)).await),
+        CoreCode::Invalid
+    );
+    assert_eq!(
+        code(ic3.send(&chat, send("image/png", PNG, 11)).await),
+        CoreCode::SizeLimit
+    );
+    let mut mention = Draft::text("hi");
+    mention.mentions = vec![messaging_core::Mention {
+        user: messaging_core::UserId::new("not a <guid>"),
+        display_name: "X".into(),
+    }];
+    assert_eq!(code(ic3.send(&chat, mention).await), CoreCode::Invalid);
+    assert!(mock.urls.lock().unwrap().is_empty());
+
+    // Graph clients send no attachments, and channels take none.
+    let (graph, mock) = client(vec![]);
+    assert!(!graph.capabilities().attachments_send);
+    assert_eq!(
+        code(graph.send(&chat, send("image/png", PNG, 1)).await),
+        CoreCode::Unsupported
+    );
+    assert!(mock.urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn received_quotes_become_replies_and_images_download_by_id() {
+    let mut message = ic3_message("19:b@thread.v2", "1700000000900", "other", "RichText/Html");
+    message["content"] = json!(
+        "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"1700000000100\">\
+         <strong itemprop=\"mri\">Ann</strong><p itemprop=\"preview\">old text</p></blockquote>\
+         <p>new text</p><img itemtype=\"http://schema.skype.com/AMSImage\" \
+         src=\"https://eu-api.asm.skype.com/v1/objects/0-weu-d1-abc/views/imgo\" itemid=\"0-weu-d1-abc\">"
+    );
+    let (client, mock) = ic3_client(vec![
+        chat_properties(),
+        (200, json!({"messages": [message]})),
+        (200, json!("RAW:image bytes")),
+        (200, json!("RAW:image bytes")),
+    ]);
+    let chat = encode(&Conversation::Chat(ChatId::new("19:b@thread.v2").unwrap()));
+    let page = client.messages(&chat, None).await.unwrap();
+    let message = &page.items[0];
+    assert_eq!(message.reply_to.as_ref().unwrap().as_str(), "1700000000100");
+    assert!(message.body.text.contains("new text"));
+    assert!(!message.body.text.contains("old text"));
+    let id = message.attachments[0].id.clone().unwrap();
+    assert_eq!(id, "ams/eu-api.asm.skype.com/0-weu-d1-abc");
+    let bytes = client
+        .download_attachment(&chat, &message.id, &id, 1024)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"image bytes");
+    assert_eq!(
+        mock.urls.lock().unwrap()[2],
+        "https://eu-api.asm.skype.com/v1/objects/0-weu-d1-abc/views/imgo"
+    );
+    assert_eq!(
+        client
+            .download_attachment(&chat, &message.id, &id, 4)
+            .await
+            .unwrap_err()
+            .code,
+        CoreCode::SizeLimit
+    );
+    for bad in [
+        "ams/evil.example/0-weu",
+        "ams/eu-api.asm.skype.com/../x",
+        "file/x",
+    ] {
+        assert_eq!(
+            client
+                .download_attachment(&chat, &message.id, bad, 1024)
+                .await
+                .unwrap_err()
+                .code,
+            CoreCode::Invalid,
+            "{bad}"
+        );
+    }
+    assert_eq!(mock.urls.lock().unwrap().len(), 4);
 }

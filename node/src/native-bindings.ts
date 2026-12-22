@@ -223,6 +223,8 @@ export interface StoreAccount {
 }
 
 export interface StoredAttachment {
+  /** Opaque id for downloading the item, when the network can. */
+  id?: string
   /** image, video, audio, file, sticker or link. */
   kind: string
   name?: string
@@ -317,6 +319,8 @@ export interface TeamsIc3Attachment {
   url?: string
   /** Media-service object id of an inline image. */
   objectId?: string
+  /** Id for the `downloadImage` request (inline images only). */
+  attachmentId?: string
 }
 
 export interface TeamsIc3Chat {
@@ -371,6 +375,13 @@ export interface TeamsIc3HistoryPage {
   rawCount: number
 }
 
+/** An image shown inline: PNG, JPEG, GIF or WebP, at most 10 MB. */
+export interface TeamsIc3Image {
+  data: Buffer
+  filename: string
+  mimeType: string
+}
+
 export type TeamsIc3LiveEvent =
   | { kind: 'messageAdded', message: TeamsIc3Message }
   | { kind: 'messageEdited', message: TeamsIc3Message }
@@ -383,10 +394,21 @@ export type TeamsIc3LiveEvent =
   | { kind: 'clear', chatId: string, totalUnread: number }
   | { kind: 'stopped', reason: string }
 
+/**
+ * A person to link in the message: the first `@displayName` in the text,
+ * or in front of it when the text does not name them.
+ */
+export interface TeamsIc3Mention {
+  userId: string
+  displayName: string
+}
+
 export interface TeamsIc3Message {
   chatId: string
   chatKind?: string
   rootMessageId?: string
+  /** The chat message this one quotes in reply. */
+  quotedMessageId?: string
   messageId: string
   createdAt: string
   modifiedAt: string
@@ -429,6 +451,15 @@ export interface TeamsIc3NotifyPolicy {
   doNotDisturb?: boolean
 }
 
+/** The message a chat reply quotes, as the caller has it. */
+export interface TeamsIc3Quote {
+  messageId: string
+  authorId?: string
+  authorName: string
+  /** Plain text; shortened to a preview. */
+  preview: string
+}
+
 export interface TeamsIc3Reaction {
   key: string
   userIds: Array<string>
@@ -437,13 +468,16 @@ export interface TeamsIc3Reaction {
 export type TeamsIc3Request =
   | { kind: 'listChats', cursor?: NativeTeamsIc3Cursor }
   | { kind: 'readMessages', conversationId: string, threadRootId?: string, cursor?: NativeTeamsIc3Cursor }
-  | { kind: 'sendMessage', conversationId: string, threadRootId?: string, content: TeamsIc3Content }
+  | { kind: 'sendMessage', conversationId: string, threadRootId?: string, content: TeamsIc3Content, mentions?: Array<TeamsIc3Mention>, quote?: TeamsIc3Quote, /** Uploaded first; up to 10. */
+  images?: Array<TeamsIc3Image> }
   | { kind: 'setReaction', conversationId: string, messageId: string, reaction: string }
-  | { kind: 'editMessage', conversationId: string, messageId: string, content: TeamsIc3Content }
+  | { kind: 'editMessage', conversationId: string, messageId: string, content: TeamsIc3Content, mentions?: Array<TeamsIc3Mention> }
   | { kind: 'deleteMessage', conversationId: string, messageId: string }
   | { kind: 'removeReaction', conversationId: string, messageId: string, reaction: string }
   | { kind: 'sendTyping', conversationId: string }
   | { kind: 'markRead', conversationId: string, upToMessageId: string }
+  | { kind: 'downloadImage', attachmentId: string, /** Default and maximum 16 MB. */
+  maxBytes?: number }
 
 export type TeamsIc3Result =
   | { kind: 'chats', page: TeamsIc3ChatPage }
@@ -455,6 +489,7 @@ export type TeamsIc3Result =
   | { kind: 'reactionRemoved' }
   | { kind: 'typingSent' }
   | { kind: 'readMarked' }
+  | { kind: 'imageDownloaded', data: Buffer }
 
 export interface TeamsIc3SessionOptions {
   region: string
