@@ -62,7 +62,10 @@ impl Memory {
     fn change(&self, id: &MessageId, edit: impl FnOnce(&mut Stored)) -> Result<()> {
         let mut state = self.state();
         match state.messages.iter_mut().find(|(_, m)| m.id == id.as_str()) {
-            Some((_, message)) => Ok(edit(message)),
+            Some((_, message)) => {
+                edit(message);
+                Ok(())
+            }
             None => fail(ErrorCode::NotFound),
         }
     }
