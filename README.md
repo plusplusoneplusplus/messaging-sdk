@@ -1,6 +1,6 @@
 # messaging-sdk
 
-Rust crates for messaging networks, one Cargo workspace. Teams, WhatsApp and Slack, all behind one client model (`messaging-core`).
+Rust crates for messaging networks, one Cargo workspace. Teams, WhatsApp, Slack and Discord, all behind one client model (`messaging-core`).
 
 | Crate | Purpose |
 |---|---|
@@ -8,12 +8,13 @@ Rust crates for messaging networks, one Cargo workspace. Teams, WhatsApp and Sla
 | [`teams`](crates/teams) | Account-pinned, bounded Microsoft Teams client over Graph, IC3, MCP and Trouter notifications, plus a read-only `teams` CLI. Auth from [auth-sdk](https://github.com/plusplusoneplusplus/auth-sdk). Contracts: [AGENTS.md](crates/teams/AGENTS.md) |
 | [`whatsapp`](crates/whatsapp) | WhatsApp connector over [whatsapp-rust](https://crates.io/crates/whatsapp-rust): QR pairing, reconnect, text and media send, lazy inbound image download |
 | [`slack`](crates/slack) | Slack client for an internal app: Web API for reads and writes, Socket Mode for live events. The `mock` feature adds an in-memory Slack workspace (`slack::mock`) to test against |
+| [`discord`](crates/discord) | Discord bot client: REST API v10 for reads and writes, the Gateway for live events, resumed after a drop. The `mock` feature adds an in-memory Discord (`discord::mock`) to test against |
 | [`messaging-store`](crates/messaging-store) | Local message store: the `MessageStore` trait (atomic write batches, merge rules, sync bookkeeping, send queue, local search), the host's `StoreHost` (location, key, retention), an in-memory backend, a SQLite backend for every platform (full-text search, retention) and conformance tests every backend runs. Contracts: [AGENTS.md](crates/messaging-store/AGENTS.md) |
 | [`messaging-connector`](crates/messaging-connector) | Provider-neutral messaging contracts (`MessagingConnector`, inbound/outbound types). The `napi` feature derives N-API DTOs |
 | [`messaging-http`](crates/messaging-http) | Bounded HTTP and WebSocket transport for adapters over a public web API: HTTPS only (plain on loopback for tests), no redirects or retries, errors with delivery evidence |
 | [`messaging-testkit`](crates/messaging-testkit) | Tests only: mock server plumbing (loopback and in-process, request log, fault injection) and the conformance checks every `MessagingClient` must pass |
 
-`slack::SlackClient` implements `MessagingClient` directly. The other two have a `client` feature with their adapter: `teams::TeamsMessagingClient` (Graph, MCP or IC3 reads; on IC3 also chat writes, read position and live messages from Trouter, otherwise change hints) and `whatsapp::WhatsAppClient` (live messages, groups and members, send, media, reactions, edit, delete, read receipts, typing). A UI written against `MessagingClient` works with all of them. `messaging_core::notify::Notifier` turns any client's events into new-message notifications (direct messages, mentions, replies to you; mute, do-not-disturb, unread counts for a badge) with one policy for every network.
+`slack::SlackClient` and `discord::DiscordClient` implement `MessagingClient` directly. The other two have a `client` feature with their adapter: `teams::TeamsMessagingClient` (Graph, MCP or IC3 reads; on IC3 also chat writes, read position and live messages from Trouter, otherwise change hints) and `whatsapp::WhatsAppClient` (live messages, groups and members, send, media, reactions, edit, delete, read receipts, typing). A UI written against `MessagingClient` works with all of them. `messaging_core::notify::Notifier` turns any client's events into new-message notifications (direct messages, mentions, replies to you; mute, do-not-disturb, unread counts for a badge) with one policy for every network.
 
 No Node runtime required. Not yet on crates.io. Depend on a crate by git tag:
 
