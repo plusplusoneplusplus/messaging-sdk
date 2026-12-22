@@ -18,6 +18,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in CI builds: test binaries link faster (much faster on
+  # Windows) and the Rust cache is smaller to restore and save. Panics still
+  # report file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   check:
@@ -35,6 +40,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # MEASURE: saving on PRs too for this PR only; main-only before merge.
+          save-if: true
       - name: Check, lint and test
         shell: bash
         run: scripts/ci.sh
