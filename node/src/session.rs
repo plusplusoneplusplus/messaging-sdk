@@ -1,13 +1,12 @@
 //! `messaging-session` for JavaScript: one signed-in account with its chats,
-//! channels, live events and notifications. [`connect_slack`] makes a Slack
-//! one; other networks get a constructor of their own.
-//!
-//! [`connect_slack`]: NativeMessagingSession::connect_slack
+//! channels, live events and notifications. Each network has a constructor of
+//! its own; the rest is the same for all.
 
 use crate::store::{
     error, invalid, kind_name, limit, to_conversation, to_hit, to_message, NativeMessageStore,
     StoredConversation, StoredMessage, StoredSearchHit,
 };
+use crate::telegram::TelegramDevice;
 use messaging_core::notify::{GroupAlerts, NotifyPolicy, Reason};
 use messaging_core::{
     Draft, ErrorCode, Mention, MessagingClient, MessagingError, OutboundAttachment,
@@ -25,6 +24,7 @@ use std::{
     future::Future,
     sync::{Arc, Mutex},
 };
+use telegram_user::{TelegramSession, TelegramUserClient};
 
 /// Largest attachment JavaScript may ask for.
 const MAX_DOWNLOAD: u32 = 100 * 1024 * 1024;
@@ -72,6 +72,26 @@ pub struct SlackSessionOptions {
     pub notify: Option<SessionNotifyPolicy>,
     /// Conversations muted in the app.
     pub muted: Option<Vec<String>>,
+}
+
+/// A finished sign-in: never log this.
+#[napi(object, object_to_js = false)]
+pub struct TelegramSessionOptions {
+    /// What `NativeTelegramSignIn` ended with.
+    pub session: String,
+    pub device: TelegramDevice,
+    pub notify: Option<SessionNotifyPolicy>,
+    /// Conversations muted in the app.
+    pub muted: Option<Vec<String>>,
+    /// Conversations the app keeps loud, even where Telegram has them muted.
+    pub unmuted: Option<Vec<String>>,
+}
+
+/// What the person chose in the app.
+struct Choices {
+    notify: Option<SessionNotifyPolicy>,
+    muted: Option<Vec<String>>,
+    unmuted: Option<Vec<String>>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -290,6 +310,39 @@ impl NativeMessagingSession {
     }
 }
 
+impl NativeMessagingSession {
+    /// Starts a session on the client that `connect` signs in.
+    fn start<'env>(
+        env: &'env Env,
+        store: &NativeMessageStore,
+        choices: Choices,
+        on_event: Function<'_, MessagingSessionEvent, ()>,
+        connect: impl Future<Output = messaging_core::Result<Arc<dyn MessagingClient>>> + Send + 'static,
+    ) -> Result<PromiseRaw<'env, Self>> {
+        let store: Arc<dyn MessageStore> = Arc::new(store.handle()?);
+        let policy = choices.notify.map(|p| p.policy()).transpose()?.unwrap_or_default();
+        let mutes = [(choices.muted, true), (choices.unmuted, false)];
+        let mutes = mutes
+            .into_iter()
+            .flat_map(|(ids, muted)| ids.into_iter().flatten().map(move |id| (id.into(), muted)))
+            .collect();
+        let callback: Callback = on_event
+            .build_threadsafe_function()
+            .callee_handled::<false>()
+            .weak::<true>()
+            .build()?;
+        env.spawn_future(async move {
+            let client = connect.await.map_err(error)?;
+            let options = SessionOptions { policy, mutes, ..SessionOptions::default() };
+            let session = ChatSession::start(client, store, options, move |event| {
+                callback.call(event.into(), ThreadsafeFunctionCallMode::NonBlocking);
+            })
+            .map_err(error)?;
+            Ok(Self { session: Mutex::new(Some(Arc::new(session))) })
+        })
+    }
+}
+
 #[napi]
 impl NativeMessagingSession {
     /// Checks the tokens with Slack and starts the session.
@@ -304,28 +357,36 @@ impl NativeMessagingSession {
             (),
         >,
     ) -> Result<PromiseRaw<'env, NativeMessagingSession>> {
-        let store: Arc<dyn MessageStore> = Arc::new(store.handle()?);
-        let policy = options.notify.map(|p| p.policy()).transpose()?.unwrap_or_default();
-        let muted = options.muted.unwrap_or_default().into_iter().map(Into::into).collect();
         let mut slack = SlackOptions::new(options.token);
         slack.app_token = options.app_token;
         if let Some(base_url) = options.base_url {
             slack.base_url = base_url;
         }
-        let callback: Callback = on_event
-            .build_threadsafe_function()
-            .callee_handled::<false>()
-            .weak::<true>()
-            .build()?;
-        env.spawn_future(async move {
-            let client: Arc<dyn MessagingClient> =
-                Arc::new(SlackClient::connect(slack).await.map_err(error)?);
-            let options = SessionOptions { policy, muted, ..SessionOptions::default() };
-            let session = ChatSession::start(client, store, options, move |event| {
-                callback.call(event.into(), ThreadsafeFunctionCallMode::NonBlocking);
-            })
-            .map_err(error)?;
-            Ok(Self { session: Mutex::new(Some(Arc::new(session))) })
+        let choices = Choices { notify: options.notify, muted: options.muted, unmuted: None };
+        Self::start(env, store, choices, on_event, async move {
+            Ok(Arc::new(SlackClient::connect(slack).await?) as Arc<dyn MessagingClient>)
+        })
+    }
+
+    /// Checks the sign-in with Telegram and starts the session.
+    #[napi]
+    pub fn connect_telegram<'env>(
+        env: &'env Env,
+        store: &NativeMessageStore,
+        options: TelegramSessionOptions,
+        #[napi(ts_arg_type = "(event: MessagingSessionEvent) => void")] on_event: Function<
+            '_,
+            MessagingSessionEvent,
+            (),
+        >,
+    ) -> Result<PromiseRaw<'env, NativeMessagingSession>> {
+        let session = TelegramSession::from_secret(&options.session).map_err(error)?;
+        let device = options.device.into();
+        let choices =
+            Choices { notify: options.notify, muted: options.muted, unmuted: options.unmuted };
+        Self::start(env, store, choices, on_event, async move {
+            let client = TelegramUserClient::connect(&session, &device).await?;
+            Ok(Arc::new(client) as Arc<dyn MessagingClient>)
         })
     }
 
@@ -545,6 +606,12 @@ impl NativeMessagingSession {
             env,
             |s| async move { Ok(s.search(&query).await?.into_iter().map(to_hit).collect()) },
         )
+    }
+
+    /// Ends the sign-in on the network, where it has one to end.
+    #[napi]
+    pub fn sign_out<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
+        self.run(env, |s| async move { s.sign_out().await })
     }
 
     /// Ends the live connection and lets go of the store; no events follow and

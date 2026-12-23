@@ -287,7 +287,7 @@ async fn a_revoked_sign_in_shows_in_the_status() {
 #[tokio::test]
 async fn muted_chats_stay_quiet_and_reads_elsewhere_are_found() {
     let options = SessionOptions {
-        muted: vec![GROUP.into()],
+        mutes: [(GROUP.into(), true)].into(),
         policy: NotifyPolicy {
             groups: messaging_core::notify::GroupAlerts::All,
             ..Default::default()

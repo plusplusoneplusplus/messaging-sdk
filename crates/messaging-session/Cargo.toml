@@ -18,3 +18,4 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 messaging-testkit = { path = "../messaging-testkit" }
 slack = { path = "../slack", features = ["mock"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+telegram-user = { path = "../telegram-user", features = ["mock"] }
