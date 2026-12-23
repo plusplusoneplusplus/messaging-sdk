@@ -41,8 +41,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # MEASURE: saving on PRs too for this PR only; main-only before merge.
-          save-if: true
+          # PRs restore main's cache but don't save their own: saving took up
+          # to 3 minutes a job and PR caches crowd out main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check, lint and test
         shell: bash
         run: scripts/ci.sh
