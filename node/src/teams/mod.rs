@@ -57,8 +57,8 @@ struct Lifetime {
     requests: Mutex<std::collections::HashMap<u32, CancellationToken>>,
     watch: Mutex<Option<Arc<watch::Watch>>>,
     engine: sync::EngineSlot,
-    /// Set by `useMockServer`: every request goes to this transport.
-    http: Mutex<Option<Arc<dyn teams::http::HttpTransport>>>,
+    /// Set by `useMockServer`: every request and live event goes to it.
+    mock: Mutex<Option<teams::mock::MockTeamsServer>>,
 }
 
 impl Lifetime {
@@ -101,7 +101,11 @@ impl Lifetime {
     }
 
     pub(super) fn transport(&self) -> Option<Arc<dyn teams::http::HttpTransport>> {
-        self.http.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.mock().map(|server| Arc::new(server) as Arc<dyn teams::http::HttpTransport>)
+    }
+
+    fn mock(&self) -> Option<teams::mock::MockTeamsServer> {
+        self.mock.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn close(&self) {
@@ -162,21 +166,23 @@ impl NativeTeamsIc3Session {
         credential.expiry().map_err(error)?;
         let account = credential.account().map_err(error)?;
         let mut builder = TeamsClient::builder(self.credentials()?).ic3_region(self.region);
-        if let Some(http) = self.lifetime.transport() {
-            builder = builder.transport(http);
+        if let Some(server) = self.lifetime.mock() {
+            builder = builder
+                .transport(Arc::new(server.clone()))
+                .notification_connector(Arc::new(server));
         }
         let session = builder.build().map_err(error)?.session(account);
         self.lifetime.publish(&ctx, session).map_err(error)
     }
 
-    /// Send every request to `server` instead of Teams. Call before `connect`.
+    /// Send every request to `server` and take live events from it instead
+    /// of Teams. Call before `connect`.
     #[napi]
     pub fn use_mock_server(&self, server: &mock::NativeMockTeamsServer) -> Result<()> {
         if self.lifetime.started.load(Ordering::Acquire) {
             return Err(error(teams::Error::new(ErrorCode::InvalidTarget)));
         }
-        *self.lifetime.http.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Arc::new(server.server.clone()));
+        *self.lifetime.mock.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.server.clone());
         Ok(())
     }
 

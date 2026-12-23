@@ -280,6 +280,122 @@ pub struct CreatedObject {
     pub id: String,
 }
 
+/// Live events: the Trouter push channel and its registrar.
+///
+/// Trouter is a WebSocket speaking socket.io v0.9 frames
+/// (`kind:id:endpoint:data`). The client authenticates with a `5:::` event,
+/// the service answers `trouter.connected` with a forwarding URL, the client
+/// registers that URL with the registrar, and from then on every chat change
+/// arrives as a `3:::` request frame whose body is an [`EventBody`]. The
+/// client answers each request frame and each `+` ack.
+pub mod trouter {
+    use super::{Map, Message, Value};
+    use serde::{Deserialize, Serialize};
+
+    /// `5:::` event names.
+    pub const AUTHENTICATE: &str = "user.authenticate";
+    pub const CONNECTED: &str = "trouter.connected";
+    /// Events were dropped on the service side: re-read what is on screen.
+    pub const MESSAGE_LOSS: &str = "trouter.message_loss";
+
+    /// `EventBody::kind` for a chat change.
+    pub const EVENT_MESSAGE: &str = "EventMessage";
+    /// `EventBody::resource_type` values.
+    pub const NEW_MESSAGE: &str = "NewMessage";
+    pub const EDITED_MESSAGE: &str = "EditedMessage";
+    pub const CONVERSATION_UPDATE: &str = "ConversationUpdate";
+
+    /// A `5:::` event frame's JSON.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Event {
+        pub name: String,
+        #[serde(default)]
+        pub args: Vec<Value>,
+    }
+    /// `trouter.connected`'s first argument.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Connected {
+        /// The forwarding URL to register.
+        pub surl: String,
+        #[serde(flatten)]
+        pub extra: Map<String, Value>,
+    }
+    /// A `3:::` request frame's JSON.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Request {
+        pub id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub method: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub url: Option<String>,
+        /// An [`EventBody`], as a JSON string.
+        pub body: String,
+    }
+    /// What changed.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct EventBody {
+        #[serde(rename = "type")]
+        pub kind: String,
+        #[serde(rename = "resourceType")]
+        pub resource_type: String,
+        #[serde(
+            rename = "resourceLink",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        pub resource_link: Option<String>,
+        pub resource: Value,
+    }
+    /// The resource of a `NewMessage` or `EditedMessage`: the message as
+    /// history returns it, plus where it was posted. A deleted message comes
+    /// as an `EditedMessage` with `properties.deletetime`.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct MessageResource {
+        #[serde(flatten)]
+        pub message: Message,
+        /// The chat's URL on the chat service, ending `conversations/{chat}`.
+        #[serde(rename = "conversationLink")]
+        pub conversation_link: String,
+    }
+    /// The resource of a `ConversationUpdate`: the account's own read
+    /// position changed (read on another device, or by this one).
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct ConversationResource {
+        pub id: String,
+        pub properties: ConversationResourceProperties,
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct ConversationResourceProperties {
+        /// `{message id};{time};{message id}`, as the client writes it.
+        pub consumptionhorizon: String,
+    }
+
+    /// The registrar's `POST registrations` body.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Registration {
+        #[serde(rename = "clientDescription")]
+        pub client_description: Value,
+        #[serde(rename = "registrationId")]
+        pub registration_id: String,
+        #[serde(rename = "nodeId", default)]
+        pub node_id: String,
+        pub transports: Transports,
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Transports {
+        #[serde(rename = "TROUTER")]
+        pub trouter: Vec<Transport>,
+    }
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct Transport {
+        #[serde(default)]
+        pub context: String,
+        /// The forwarding URL from [`Connected::surl`].
+        pub path: String,
+        pub ttl: u64,
+    }
+}
+
 /// The endpoint a request is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -311,6 +427,8 @@ pub enum Route {
     UploadObject { object: String },
     /// AMS `GET /v1/objects/{object}/views/imgo`
     ViewObject { object: String },
+    /// Registrar `POST registrations`: send live events to a Trouter connection.
+    Register,
 }
 
 impl Route {
@@ -345,6 +463,7 @@ impl Route {
             ("GET", ["v1", "objects", object, "views", "imgo"]) => Some(Self::ViewObject {
                 object: own(object),
             }),
+            ("POST", ["registrar", "prod", "V2", "registrations"]) => Some(Self::Register),
             ("GET", ["api", "chatsvc", _, "v1", "threads", chat]) => {
                 Some(Self::GetThread { chat: own(chat) })
             }

@@ -104,8 +104,9 @@ export type MockTeamsRequest = Readonly<Bindings.MockTeamsRequest>;
 /**
  * An in-memory Teams chat service for tests, with real state (people, chats,
  * messages, reactions, read positions, images). Pass it as a session's
- * `mockServer`; the session's requests then go here. Live events (`watch`)
- * are not mocked.
+ * `mockServer`; the session's requests then go here, and its `watch` gets
+ * live events from it: new, edited and deleted messages, typing and read
+ * positions, with dropped connections and resyncs on demand.
  */
 export class MockTeamsServer {
     /** @internal */
@@ -123,6 +124,22 @@ export class MockTeamsServer {
     /** Post `html` as another person; returns the message id. */
     postAs(userId: string, chatId: string, html: string): string { return this.native.postAs(userId, chatId, html); }
     reactAs(userId: string, chatId: string, messageId: string, key: string): void { this.native.reactAs(userId, chatId, messageId, key); }
+    /** Edit another person's own message, as if they changed it in Teams. */
+    editAs(userId: string, chatId: string, messageId: string, html: string): void { this.native.editAs(userId, chatId, messageId, html); }
+    /** Delete another person's own message, as if they deleted it in Teams. */
+    deleteAs(userId: string, chatId: string, messageId: string): void { this.native.deleteAs(userId, chatId, messageId); }
+    /** Show another person typing. */
+    typingAs(userId: string, chatId: string): void { this.native.typingAs(userId, chatId); }
+    /** The account read the chat up to `messageId` on another device. */
+    readElsewhere(chatId: string, messageId: string): void { this.native.readElsewhere(chatId, messageId); }
+    /** Drop every live connection; changes until the watch registers again are not sent. */
+    dropConnections(): void { this.native.dropConnections(); }
+    /** Refuse the next `count` live connection attempts. */
+    refuseConnections(count: number): void { this.native.refuseConnections(count); }
+    /** Tell live connections that events were lost on the service side. */
+    loseEvents(): void { this.native.loseEvents(); }
+    /** Live connections registered for events. */
+    connections(): number { return this.native.connections(); }
     /** Answer the next request with `status` instead of doing it. */
     failNext(status: number, retryAfterSeconds?: number): void { this.native.failNext(status, retryAfterSeconds); }
     /** Every request fails with 401 from now on. */

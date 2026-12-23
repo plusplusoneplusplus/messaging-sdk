@@ -20,7 +20,7 @@ use napi_derive::napi;
 use std::sync::{Arc, Mutex};
 use teams::{
     client_adapter::{encode, hint_event, to_conversation},
-    notifications::{ChangeHint, NotificationOptions, ReconcileReason, WebSocketConnector},
+    notifications::{ChangeHint, NotificationOptions, ReconcileReason},
     CancellationToken, Chat, ChatId, ChatKind, Conversation as Target, ErrorCode, Session,
 };
 
@@ -88,6 +88,11 @@ pub enum TeamsIc3LiveEvent {
     Typing {
         chat_id: String,
         user_id: String,
+    },
+    /// The account read the chat up to `messageId`, here or on another device.
+    Read {
+        chat_id: String,
+        message_id: String,
     },
     /// Something changed that the stream did not carry: re-read the chat.
     Changed {
@@ -236,6 +241,10 @@ impl Watch {
                 chat_id: conversation.as_str().to_owned(),
                 user_id: user.as_str().to_owned(),
             },
+            ChangeHint::Read { conversation, up_to } => TeamsIc3LiveEvent::Read {
+                chat_id: conversation.as_str().to_owned(),
+                message_id: up_to.as_str().to_owned(),
+            },
             ChangeHint::Changed { conversation, root } => TeamsIc3LiveEvent::Changed {
                 chat_id: conversation.as_str().to_owned(),
                 root_message_id: root.map(|r| r.as_str().to_owned()),
@@ -276,10 +285,6 @@ pub(super) fn start(
     options: TeamsIc3WatchOptions,
     callback: Function<'_, TeamsIc3LiveEvent, ()>,
 ) -> Result<()> {
-    // Live events come from Trouter, which the mock server does not serve.
-    if lifetime.transport().is_some() {
-        return Err(error(teams::Error::new(ErrorCode::Unsupported)));
-    }
     let session: Session = lifetime
         .session
         .lock()
@@ -328,7 +333,7 @@ pub(super) fn start(
 async fn run(session: &Session, watch: &Watch, me: &str) -> String {
     let mut hints = match session.notifications_with_options(
         CAPACITY,
-        Arc::new(WebSocketConnector),
+        session.notification_connector(),
         NotificationOptions { content: true },
     ) {
         Ok(hints) => hints,

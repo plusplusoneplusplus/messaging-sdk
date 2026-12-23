@@ -384,7 +384,7 @@ async fn watch_notifications(
                         writeln!(output, "Reconcile: {reason:?} (read history to reconcile)")?;
                     }
                     // Content events need NotificationOptions::content, which the CLI never sets.
-                    Some(ChangeHint::Message(_) | ChangeHint::Deleted { .. } | ChangeHint::Typing { .. }) => {}
+                    Some(ChangeHint::Message(_) | ChangeHint::Deleted { .. } | ChangeHint::Typing { .. } | ChangeHint::Read { .. }) => {}
                     None => {
                         return Err(subscription.status().error
                             .unwrap_or_else(|| Error::new(ErrorCode::Network)).into());

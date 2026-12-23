@@ -139,6 +139,25 @@ export declare class NativeMockTeamsServer {
   createChat(kind: string, topic: string | undefined | null, members: Array<string>): string
   /** Post `html` as `userId`. Returns the message id. */
   postAs(userId: string, chatId: string, html: string): string
+  /** Edit `userId`'s own message as if they changed it in Teams. */
+  editAs(userId: string, chatId: string, messageId: string, html: string): void
+  /** Delete `userId`'s own message as if they deleted it in Teams. */
+  deleteAs(userId: string, chatId: string, messageId: string): void
+  /** Show `userId` typing in a chat. */
+  typingAs(userId: string, chatId: string): void
+  /** The account read the chat up to `messageId` on another device. */
+  readElsewhere(chatId: string, messageId: string): void
+  /**
+   * Drop every live connection; changes until the session registers
+   * again are not sent.
+   */
+  dropConnections(): void
+  /** Refuse the next `count` live connection attempts. */
+  refuseConnections(count: number): void
+  /** Tell live connections that events were lost on the service side. */
+  loseEvents(): void
+  /** Live connections registered for events. */
+  connections(): number
   reactAs(userId: string, chatId: string, messageId: string, key: string): void
   /** Answer the next request with `status` instead of doing it. */
   failNext(status: number, retryAfterSeconds?: number | undefined | null): void
@@ -161,7 +180,10 @@ export declare class NativeTeamsIc3Session {
   constructor(options: TeamsIc3SessionOptions, credentials: (arg: TeamsIc3CredentialRequest) => Promise<TeamsIc3Credential>)
   /** Pins trusted provider metadata without making a Teams request. */
   connect(credential: TeamsIc3Credential): TeamsIc3Account
-  /** Send every request to `server` instead of Teams. Call before `connect`. */
+  /**
+   * Send every request to `server` and take live events from it instead
+   * of Teams. Call before `connect`.
+   */
   useMockServer(server: NativeMockTeamsServer): void
   dispose(): void
   request(requestId: number, request: TeamsIc3Request, timeoutMs?: number | undefined | null): Promise<TeamsIc3Result>
@@ -432,6 +454,7 @@ export type TeamsIc3LiveEvent =
   | { kind: 'messageEdited', message: TeamsIc3Message }
   | { kind: 'messageDeleted', chatId: string, messageId: string }
   | { kind: 'typing', chatId: string, userId: string }
+  | { kind: 'read', chatId: string, messageId: string }
   | { kind: 'changed', chatId: string, rootMessageId?: string }
   | { kind: 'reconcile', reason: string }
   | { kind: 'notify', notification: TeamsIc3Notification, totalUnread: number }

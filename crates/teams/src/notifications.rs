@@ -4,7 +4,7 @@ use crate::constants::ic3::{
     APP_ID, CLIENT_VERSION, CORRELATION_VERSION, REGISTRAR_ENDPOINT, SELF_CHAT_ID, TEMPLATE_KEY,
     TROUTER_ENDPOINT, USER_AGENT,
 };
-use crate::{normalize::protocol, *};
+use crate::{normalize::protocol, wire::trouter, *};
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{header::HeaderMap, Method};
@@ -51,6 +51,12 @@ pub enum ChangeHint {
     Typing {
         conversation: ChatId,
         user: UserId,
+    },
+    /// The account's own read position in a chat moved, on this device or
+    /// another one. Only with content on.
+    Read {
+        conversation: ChatId,
+        up_to: MessageId,
     },
 }
 /// A live chat message. Transient provider content: Debug omits it.
@@ -220,7 +226,13 @@ impl Outbox {
 }
 impl Session {
     pub fn notifications(&self, capacity: usize) -> Result<Notifications> {
-        self.notifications_with_connector(capacity, Arc::new(WebSocketConnector))
+        self.notifications_with_connector(capacity, self.notification_connector())
+    }
+    /// The live-event socket this session's client was built with: Trouter
+    /// over TLS unless [`crate::TeamsClientBuilder::notification_connector`]
+    /// set another.
+    pub fn notification_connector(&self) -> Arc<dyn NotificationConnector> {
+        self.inner.config.notifications.clone()
     }
     pub fn notifications_with_connector(
         &self,
@@ -406,12 +418,30 @@ impl Session {
                 let mut headers = HeaderMap::new();
                 headers.insert("x-ms-test-user", "False".parse().expect("static header"));
                 headers.insert("x-ms-migration", "True".parse().expect("static header"));
-                self.request(Backend::Ic3, Method::POST, Url::parse(REGISTRAR_ENDPOINT).map_err(|_| protocol())?,
-                    Some(json!({"clientDescription":{"appId":APP_ID,"aesKey":"","languageId":"en-US",
-                        "platform":"edge","templateKey":TEMPLATE_KEY,"platformUIVersion":CLIENT_VERSION},
-                        "registrationId":uuid::Uuid::new_v4().to_string(),"nodeId":"",
-                        "transports":{"TROUTER":[{"context":"","path":path,"ttl":3600}]}})),
-                    headers, true, &ctx).await?;
+                let registration = trouter::Registration {
+                    client_description: json!({"appId":APP_ID,"aesKey":"","languageId":"en-US",
+                        "platform":"edge","templateKey":TEMPLATE_KEY,"platformUIVersion":CLIENT_VERSION}),
+                    registration_id: uuid::Uuid::new_v4().to_string(),
+                    node_id: String::new(),
+                    transports: trouter::Transports {
+                        trouter: vec![trouter::Transport {
+                            context: String::new(),
+                            path,
+                            ttl: 3600,
+                        }],
+                    },
+                };
+                let body = serde_json::to_value(registration).map_err(|_| protocol())?;
+                self.request(
+                    Backend::Ic3,
+                    Method::POST,
+                    Url::parse(REGISTRAR_ENDPOINT).map_err(|_| protocol())?,
+                    Some(body),
+                    headers,
+                    true,
+                    &ctx,
+                )
+                .await?;
                 self.check(&ctx)?;
                 registered = true;
                 outbox.emit(ChangeHint::Reconcile(ReconcileReason::Reconnected));
@@ -607,6 +637,28 @@ pub(crate) fn parse_frame_with(raw: &str, content: bool) -> Result<Effects> {
                         });
                     }
                 }
+            } else if content
+                && body["type"]
+                    .as_str()
+                    .unwrap_or("")
+                    .eq_ignore_ascii_case(trouter::EVENT_MESSAGE)
+                && kind == "conversationupdate"
+            {
+                // Only a read position is decoded; other conversation
+                // updates (topic, members) carry nothing to show live.
+                let resource = object(&body["resource"])?;
+                let up_to = resource["properties"]["consumptionhorizon"]
+                    .as_str()
+                    .and_then(|h| h.split(';').next())
+                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+                if let (Some(conversation), Some(up_to)) =
+                    (resource["id"].as_str().and_then(conversation_id), up_to)
+                {
+                    effects.hint = Some(ChangeHint::Read {
+                        conversation,
+                        up_to: MessageId::new(up_to)?,
+                    });
+                }
             }
         }
         "1" | "4" | "6" | "8" => {}
@@ -720,6 +772,29 @@ mod tests {
         ));
         assert!(parse_frame(&"x".repeat(MAX_FRAME + 1)).is_err());
         assert!(parse_frame("5:::not-json").is_err());
+    }
+    #[test]
+    fn read_positions_decode_only_with_content() {
+        let frame = format!(
+            "3:::{}",
+            json!({"id":4,"body":serde_json::to_string(&json!({"type":"EventMessage",
+                "resourceType":"ConversationUpdate","resource":{"id":"19:sample@thread.v2",
+                "properties":{"consumptionhorizon":"1790000000005;1790000000009;1790000000005"}}})).unwrap()})
+        );
+        let Some(ChangeHint::Read {
+            conversation,
+            up_to,
+        }) = parse_frame_with(&frame, true).unwrap().hint
+        else {
+            panic!("a read position");
+        };
+        assert_eq!(conversation.as_str(), "19:sample@thread.v2");
+        assert_eq!(up_to.as_str(), "1790000000005");
+        let plain = parse_frame(&frame).unwrap();
+        assert!(plain.hint.is_none());
+        assert_eq!(plain.responses.len(), 1, "still acknowledged");
+        let bad = frame.replace("1790000000005;", "x;");
+        assert!(parse_frame_with(&bad, true).unwrap().hint.is_none());
     }
     #[tokio::test]
     async fn overflow_is_reconciliation_and_revocation_drops_queue() {

@@ -1,7 +1,6 @@
 //! The in-memory Teams chat service (`teams::mock`) for Node tests: a
 //! session given one with `useMockServer` sends every chat and media request
-//! to it instead of Teams. Live events (Trouter) are not mocked: `watch`
-//! fails with `Unsupported` on such a session.
+//! to it instead of Teams, and its `watch` takes live events from it.
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 use teams::mock::{MockChatKind, MockController, MockTeamsServer};
@@ -72,6 +71,55 @@ impl NativeMockTeamsServer {
     #[napi]
     pub fn post_as(&self, user_id: String, chat_id: String, html: String) -> String {
         self.control.post_as(&user_id, &chat_id, &html)
+    }
+
+    /// Edit `userId`'s own message as if they changed it in Teams.
+    #[napi]
+    pub fn edit_as(&self, user_id: String, chat_id: String, message_id: String, html: String) {
+        self.control.edit_as(&user_id, &chat_id, &message_id, &html);
+    }
+
+    /// Delete `userId`'s own message as if they deleted it in Teams.
+    #[napi]
+    pub fn delete_as(&self, user_id: String, chat_id: String, message_id: String) {
+        self.control.delete_as(&user_id, &chat_id, &message_id);
+    }
+
+    /// Show `userId` typing in a chat.
+    #[napi]
+    pub fn typing_as(&self, user_id: String, chat_id: String) {
+        self.control.typing_as(&user_id, &chat_id);
+    }
+
+    /// The account read the chat up to `messageId` on another device.
+    #[napi]
+    pub fn read_elsewhere(&self, chat_id: String, message_id: String) {
+        self.control.read_elsewhere(&chat_id, &message_id);
+    }
+
+    /// Drop every live connection; changes until the session registers
+    /// again are not sent.
+    #[napi]
+    pub fn drop_connections(&self) {
+        self.control.drop_connections();
+    }
+
+    /// Refuse the next `count` live connection attempts.
+    #[napi]
+    pub fn refuse_connections(&self, count: u32) {
+        self.control.refuse_connections(count as usize);
+    }
+
+    /// Tell live connections that events were lost on the service side.
+    #[napi]
+    pub fn lose_events(&self) {
+        self.control.lose_events();
+    }
+
+    /// Live connections registered for events.
+    #[napi]
+    pub fn connections(&self) -> u32 {
+        self.control.connections() as u32
     }
 
     #[napi]
