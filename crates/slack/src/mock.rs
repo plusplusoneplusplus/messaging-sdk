@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 
-pub const TOKEN: &str = "xoxb-mock";
+pub const TOKEN: &str = "xoxp-mock";
 pub const APP_TOKEN: &str = "xapp-mock";
 /// The account the mock's token belongs to.
 pub const ME: &str = "U0ME";
