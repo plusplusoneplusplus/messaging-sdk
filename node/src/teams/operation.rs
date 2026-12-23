@@ -351,13 +351,21 @@ impl Request {
                     display_name: credential.display_name,
                     token: credential.token,
                 };
-                let client = Ic3Client::new(region)?;
+                let http = state.owner.transport();
+                let client = match &http {
+                    Some(http) => Ic3Client::with_transport(region, http.clone()),
+                    None => Ic3Client::new(region)?,
+                };
+                let media = || match &http {
+                    Some(http) => Ok(AmsClient::with_transport(region, http.clone())),
+                    None => AmsClient::new(region),
+                };
                 match request {
                     Request::Send(target, body, quote, uploads) => {
                         for image in &uploads {
                             image.validate()?;
                         }
-                        let media = AmsClient::new(region)?;
+                        let media = media()?;
                         let mut images = Vec::with_capacity(uploads.len());
                         for image in uploads {
                             images.push(
@@ -384,7 +392,7 @@ impl Request {
                                 message_id: receipt.message_id.as_str().into(),
                             })
                     }
-                    Request::Download(host, object, max) => AmsClient::new(region)?
+                    Request::Download(host, object, max) => media()?
                         .download_image(&object, host.as_deref(), max, &credential, &state.ctx)
                         .await
                         .map(|bytes| TeamsIc3Result::ImageDownloaded { data: bytes.into() }),

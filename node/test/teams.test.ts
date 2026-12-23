@@ -17,7 +17,7 @@ describe('built IC3 session and credential provider', () => {
     it('exposes one native session with request, watch and store sync methods but no operation or write handles', () => {
         const addon = loadNativeTeams();
         expect(Object.getOwnPropertyNames(addon.NativeTeamsIc3Session.prototype).sort())
-            .toEqual(['attachStore', 'backfill', 'cancel', 'chatViewed', 'connect', 'constructor', 'discardSend', 'dispose', 'flushOutbox', 'queueSend', 'request', 'retrySend', 'setChatMuted', 'setNotifyPolicy', 'syncOnce', 'unwatch', 'watch']);
+            .toEqual(['attachStore', 'backfill', 'cancel', 'chatViewed', 'connect', 'constructor', 'discardSend', 'dispose', 'flushOutbox', 'queueSend', 'request', 'retrySend', 'setChatMuted', 'setNotifyPolicy', 'syncOnce', 'unwatch', 'useMockServer', 'watch']);
     });
     it('does not acquire credentials at construction and pins the provider account at connect', async () => {
         const getCredential = vi.fn(async () => credential());
