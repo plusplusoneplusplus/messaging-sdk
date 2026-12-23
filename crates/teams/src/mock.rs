@@ -5,12 +5,21 @@
 //!
 //! [`MockTeamsServer`] is an [`HttpTransport`]: hand it to
 //! [`crate::TeamsClientBuilder::transport`] and every request the SDK makes
-//! is answered in process, whatever host it names. Drive it from a test with
+//! is answered in process, whatever host it names. It is also a
+//! [`NotificationConnector`]: hand it to
+//! [`crate::TeamsClientBuilder::notification_connector`] and live events come
+//! from it over the Trouter protocol (authenticate, `trouter.connected`,
+//! registrar, then one request frame per change). Every change to a chat the
+//! account is in reaches each registered connection: new, edited and deleted
+//! messages, typing by others and the account's read position. A dropped
+//! connection loses what changed until the client is registered again, as
+//! with the real service. Drive it from a test with
 //! [`MockTeamsServer::controller`].
 use crate::{
     http::{HttpRequest, HttpResponse, HttpTransport},
-    wire::{self, Route},
-    Result,
+    notifications::{NotificationConnector, NotificationSocket},
+    wire::{self, trouter, Route},
+    Error, ErrorCode, Result,
 };
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
@@ -20,11 +29,17 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
+use tokio::sync::mpsc;
 use url::Url;
 
-/// Message ids are arrival times in milliseconds; the mock's clock starts here
-/// and moves one millisecond per message.
-const EPOCH_MS: u64 = 1_790_000_000_000;
+/// Message ids are arrival times in milliseconds, as on the real service:
+/// the mock's clock starts at the current time and moves at least one
+/// millisecond per change, so ids are unique, increasing and recent.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 const DEFAULT_PAGE: usize = 50;
 
 /// The kind of a chat the mock holds.
@@ -79,6 +94,18 @@ struct State {
     failures: VecDeque<Failure>,
     signed_out: bool,
     log: Vec<LoggedRequest>,
+    sockets: Vec<Socket>,
+    next_socket: u64,
+    next_frame: u64,
+    refuse_connections: usize,
+}
+
+/// One live-event connection. `None` on `frames` closes it.
+struct Socket {
+    id: u64,
+    surl: String,
+    registered: bool,
+    frames: mpsc::UnboundedSender<Option<String>>,
 }
 
 /// The mock Teams chat service. Cheap to clone; clones share state.
@@ -98,11 +125,15 @@ impl MockTeamsServer {
                 names,
                 chats: BTreeMap::new(),
                 objects: BTreeMap::new(),
-                clock: EPOCH_MS,
+                clock: now_ms(),
                 next_object: 1,
                 failures: VecDeque::new(),
                 signed_out: false,
                 log: Vec::new(),
+                sockets: Vec::new(),
+                next_socket: 1,
+                next_frame: 1,
+                refuse_connections: 0,
             })),
         }
     }
@@ -117,6 +148,11 @@ impl MockTeamsServer {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Where a chat lives on the chat service, as event resources name it.
+fn conversation_link(chat: &str) -> String {
+    format!("https://teams.cloud.microsoft/api/chatsvc/amer/v1/users/ME/conversations/{chat}")
 }
 
 fn mri(user: &str) -> String {
@@ -172,9 +208,9 @@ impl MockController {
         let user = user.to_ascii_lowercase();
         let name = state.names.get(&user).cloned();
         let id = state.tick();
-        let chat = state.chats.get_mut(chat).expect("mock chat exists");
-        assert!(chat.members.contains(&user), "poster must be a member");
-        chat.messages.push(wire::Message {
+        let room = state.chats.get_mut(chat).expect("mock chat exists");
+        assert!(room.members.contains(&user), "poster must be a member");
+        room.messages.push(wire::Message {
             id: Some(id.to_string()),
             conversationid: None,
             from: Some(mri(&user)),
@@ -191,7 +227,120 @@ impl MockController {
             },
             ..Default::default()
         });
-        id.to_string()
+        let id = id.to_string();
+        state.publish_message(chat, &id, trouter::NEW_MESSAGE);
+        id
+    }
+
+    /// Edit `user`'s own message, as if they changed it in Teams.
+    pub fn edit_as(&self, user: &str, chat: &str, message: &str, html: &str) {
+        let mut state = self.server.lock();
+        let now = state.tick();
+        let stored = state
+            .message_mut(chat, message)
+            .expect("mock message exists");
+        assert_eq!(
+            stored.from.as_deref(),
+            Some(mri(&user.to_ascii_lowercase()).as_str()),
+            "only the author edits"
+        );
+        stored.content = html.to_owned();
+        stored.properties.edittime = Some(now.to_string());
+        stored.version = Some(now.to_string());
+        state.publish_message(chat, message, trouter::EDITED_MESSAGE);
+    }
+
+    /// Delete `user`'s own message, as if they deleted it in Teams.
+    pub fn delete_as(&self, user: &str, chat: &str, message: &str) {
+        let mut state = self.server.lock();
+        let now = state.tick();
+        let stored = state
+            .message_mut(chat, message)
+            .expect("mock message exists");
+        assert_eq!(
+            stored.from.as_deref(),
+            Some(mri(&user.to_ascii_lowercase()).as_str()),
+            "only the author deletes"
+        );
+        stored.content.clear();
+        stored.properties.deletetime = Some(now.to_string());
+        stored.version = Some(now.to_string());
+        state.publish_message(chat, message, trouter::EDITED_MESSAGE);
+    }
+
+    /// Show `user` typing in a chat.
+    pub fn typing_as(&self, user: &str, chat: &str) {
+        let mut state = self.server.lock();
+        let user = user.to_ascii_lowercase();
+        let id = state.tick();
+        assert!(
+            state
+                .chats
+                .get(chat)
+                .expect("mock chat exists")
+                .members
+                .contains(&user),
+            "typer must be a member"
+        );
+        let typing = wire::Message {
+            id: Some(id.to_string()),
+            conversationid: Some(chat.to_owned()),
+            from: Some(mri(&user)),
+            messagetype: wire::TYPING.to_owned(),
+            originalarrivaltime: Some(rfc3339(id)),
+            ..Default::default()
+        };
+        state.publish(chat, trouter::NEW_MESSAGE, message_resource(chat, typing));
+    }
+
+    /// Move the account's read position in a chat as another of its devices
+    /// would (the account read up to `message` elsewhere).
+    pub fn read_elsewhere(&self, chat: &str, message: &str) {
+        let mut state = self.server.lock();
+        let now = state.tick();
+        let horizon = format!("{message};{now};{message}");
+        state.chats.get_mut(chat).expect("mock chat exists").horizon = Some(horizon.clone());
+        state.publish_horizon(chat, horizon);
+    }
+
+    /// Drop every live-event connection, as a network change or a service
+    /// restart does. Changes until the client registers again are not sent.
+    pub fn drop_connections(&self) {
+        for socket in self.server.lock().sockets.drain(..) {
+            let _ = socket.frames.send(None);
+        }
+    }
+
+    /// Refuse the next `count` live-event connection attempts.
+    pub fn refuse_connections(&self, count: usize) {
+        self.server.lock().refuse_connections = count;
+    }
+
+    /// Tell every connection that the service dropped some of its events
+    /// (`trouter.message_loss`): the client should re-read.
+    pub fn lose_events(&self) {
+        let state = self.server.lock();
+        let event = trouter::Event {
+            name: trouter::MESSAGE_LOSS.to_owned(),
+            args: vec![],
+        };
+        let frame = format!(
+            "5:1+::{}",
+            serde_json::to_string(&event).expect("serializable")
+        );
+        for socket in state.sockets.iter().filter(|s| s.registered) {
+            let _ = socket.frames.send(Some(frame.clone()));
+        }
+    }
+
+    /// Live-event connections registered to receive events.
+    pub fn connections(&self) -> usize {
+        self.server
+            .lock()
+            .sockets
+            .iter()
+            .filter(|s| s.registered)
+            .count()
     }
 
     /// React to a message as `user`.
@@ -278,9 +427,70 @@ fn add_emotion(message: &mut wire::Message, key: &str, who: &str, time: i64) {
     }
 }
 
+fn message_resource(chat: &str, message: wire::Message) -> serde_json::Value {
+    serde_json::to_value(trouter::MessageResource {
+        message,
+        conversation_link: conversation_link(chat),
+    })
+    .expect("serializable")
+}
+
 impl State {
+    /// Send one change to every registered connection, if the account is in
+    /// the chat.
+    fn publish(&mut self, chat: &str, resource_type: &str, resource: serde_json::Value) {
+        if !self
+            .chats
+            .get(chat)
+            .is_some_and(|c| c.members.contains(&self.me))
+        {
+            return;
+        }
+        let body = trouter::EventBody {
+            kind: trouter::EVENT_MESSAGE.to_owned(),
+            resource_type: resource_type.to_owned(),
+            resource_link: Some(conversation_link(chat)),
+            resource,
+        };
+        let id = self.next_frame;
+        self.next_frame += 1;
+        let request = trouter::Request {
+            id,
+            method: Some("POST".to_owned()),
+            url: Some("/v4/f/mock/messaging".to_owned()),
+            body: serde_json::to_string(&body).expect("serializable"),
+        };
+        let frame = format!(
+            "3:::{}",
+            serde_json::to_string(&request).expect("serializable")
+        );
+        for socket in self.sockets.iter().filter(|s| s.registered) {
+            let _ = socket.frames.send(Some(frame.clone()));
+        }
+    }
+    fn publish_message(&mut self, chat: &str, id: &str, resource_type: &str) {
+        let Some(message) = self
+            .chats
+            .get(chat)
+            .and_then(|c| c.messages.iter().find(|m| m.id.as_deref() == Some(id)))
+            .map(|m| self.outgoing(chat, m))
+        else {
+            return;
+        };
+        self.publish(chat, resource_type, message_resource(chat, message));
+    }
+    fn publish_horizon(&mut self, chat: &str, horizon: String) {
+        let resource = trouter::ConversationResource {
+            id: chat.to_owned(),
+            properties: trouter::ConversationResourceProperties {
+                consumptionhorizon: horizon,
+            },
+        };
+        let resource = serde_json::to_value(resource).expect("serializable");
+        self.publish(chat, trouter::CONVERSATION_UPDATE, resource);
+    }
     fn tick(&mut self) -> u64 {
-        self.clock += 1;
+        self.clock = (self.clock + 1).max(now_ms());
         self.clock
     }
     fn new_object(&mut self, bytes: Vec<u8>, filename: String) -> String {
@@ -566,6 +776,7 @@ impl State {
                     .expect("member chat")
                     .messages
                     .push(stored);
+                self.publish_message(chat, &id.to_string(), trouter::NEW_MESSAGE);
                 json(
                     201,
                     &wire::SendResult {
@@ -597,6 +808,7 @@ impl State {
                 stored.properties.mentions = edit.properties.mentions;
                 stored.properties.edittime = Some(now.to_string());
                 stored.version = Some(now.to_string());
+                self.publish_message(chat, message, trouter::EDITED_MESSAGE);
                 json(200, &serde_json::json!({}))
             }
             Route::DeleteMessage { chat, message } => {
@@ -618,6 +830,7 @@ impl State {
                 stored.content.clear();
                 stored.properties.deletetime = Some(now.to_string());
                 stored.version = Some(now.to_string());
+                self.publish_message(chat, message, trouter::EDITED_MESSAGE);
                 json(200, &serde_json::json!({}))
             }
             Route::SetEmotion { chat, message } | Route::RemoveEmotion { chat, message } => {
@@ -648,7 +861,8 @@ impl State {
                 };
                 match self.chats.get_mut(chat) {
                     Some(c) if c.members.contains(&self.me) => {
-                        c.horizon = Some(update.consumptionhorizon);
+                        c.horizon = Some(update.consumptionhorizon.clone());
+                        self.publish_horizon(chat, update.consumptionhorizon);
                         json(200, &serde_json::json!({}))
                     }
                     _ => status(404),
@@ -676,6 +890,21 @@ impl State {
                 }
                 None => status(404),
             },
+            Route::Register => {
+                let Ok(registration) = serde_json::from_slice::<trouter::Registration>(body) else {
+                    return status(400);
+                };
+                let Some(path) = registration.transports.trouter.first().map(|t| &t.path) else {
+                    return status(400);
+                };
+                match self.sockets.iter_mut().find(|s| &s.surl == path) {
+                    Some(socket) => {
+                        socket.registered = true;
+                        json(201, &serde_json::json!({}))
+                    }
+                    None => status(400),
+                }
+            }
             Route::ViewObject { object } => match self.objects.get(object) {
                 Some((bytes, _)) => Reply {
                     status: 200,
@@ -706,5 +935,82 @@ impl HttpTransport for MockTeamsServer {
             headers,
             body: reply.body,
         })
+    }
+}
+
+/// One live-event connection to the mock.
+struct MockSocket {
+    server: MockTeamsServer,
+    id: u64,
+    frames: mpsc::UnboundedReceiver<Option<String>>,
+}
+
+#[async_trait]
+impl NotificationConnector for MockTeamsServer {
+    async fn connect(&self, _url: Url) -> Result<Box<dyn NotificationSocket>> {
+        let mut state = self.lock();
+        if state.refuse_connections > 0 {
+            state.refuse_connections -= 1;
+            return Err(Error::new(ErrorCode::Network));
+        }
+        let id = state.next_socket;
+        state.next_socket += 1;
+        let (sender, frames) = mpsc::unbounded_channel();
+        state.sockets.push(Socket {
+            id,
+            surl: format!("https://trouter.mock.invalid/v4/f/{id}/"),
+            registered: false,
+            frames: sender,
+        });
+        Ok(Box::new(MockSocket {
+            server: self.clone(),
+            id,
+            frames,
+        }))
+    }
+}
+
+#[async_trait]
+impl NotificationSocket for MockSocket {
+    async fn send(&mut self, frame: String) -> Result<()> {
+        // Acks and heartbeats need no answer; authentication gets the
+        // forwarding URL to register. The bearer token is checked by the
+        // registrar, as the real service does.
+        let Some(event) = frame
+            .strip_prefix("5:::")
+            .and_then(|json| serde_json::from_str::<trouter::Event>(json).ok())
+        else {
+            return Ok(());
+        };
+        if event.name != trouter::AUTHENTICATE {
+            return Ok(());
+        }
+        let state = self.server.lock();
+        let Some(socket) = state.sockets.iter().find(|s| s.id == self.id) else {
+            return Err(Error::new(ErrorCode::Network));
+        };
+        let connected = trouter::Event {
+            name: trouter::CONNECTED.to_owned(),
+            args: vec![serde_json::to_value(trouter::Connected {
+                surl: socket.surl.clone(),
+                extra: Default::default(),
+            })
+            .expect("serializable")],
+        };
+        let frame = format!(
+            "5:::{}",
+            serde_json::to_string(&connected).expect("serializable")
+        );
+        let _ = socket.frames.send(Some(frame));
+        Ok(())
+    }
+    async fn receive(&mut self) -> Result<Option<String>> {
+        Ok(self.frames.recv().await.flatten())
+    }
+}
+
+impl Drop for MockSocket {
+    fn drop(&mut self) {
+        self.server.lock().sockets.retain(|s| s.id != self.id);
     }
 }

@@ -7,9 +7,7 @@
 //! `ConversationChanged` and everything on `Reconcile`.
 
 use crate::ic3::{ImageUpload, Quote, ReactionKey, RichParts, IMAGE_TYPES, MAX_IMAGES};
-use crate::notifications::{
-    ChangeHint, NotificationOptions, ReconcileReason as TeamsReconcile, WebSocketConnector,
-};
+use crate::notifications::{ChangeHint, NotificationOptions, ReconcileReason as TeamsReconcile};
 use crate::{
     Author as TeamsAuthor, Backend, ChannelId, Chat, ChatId, ChatKind, Conversation as Target,
     ConversationRef, Cursor as TeamsCursor, Delivery as TeamsDelivery, Destination,
@@ -390,6 +388,14 @@ pub fn hint_event(hint: ChangeHint, me: &str) -> Event {
             conversation: encode(&Target::Chat(conversation)),
             user: UserId::new(user.as_str()),
         },
+        ChangeHint::Read {
+            conversation,
+            up_to,
+        } => Event::Read {
+            conversation: encode(&Target::Chat(conversation)),
+            user: UserId::new(me),
+            up_to: MessageId::new(up_to.as_str()),
+        },
         ChangeHint::Changed { conversation, root } => Event::ConversationChanged {
             conversation: encode(&Target::Chat(conversation)),
             thread: root.map(|r| MessageId::new(r.as_str())),
@@ -449,7 +455,7 @@ impl MessagingClient for TeamsMessagingClient {
             .session
             .notifications_with_options(
                 self.event_capacity,
-                std::sync::Arc::new(WebSocketConnector),
+                self.session.notification_connector(),
                 options,
             )
             .map_err(map_error)?;

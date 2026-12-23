@@ -104,6 +104,7 @@ fn kinds(events: &Events) -> Vec<String> {
             TeamsIc3LiveEvent::MessageEdited { .. } => "messageEdited".into(),
             TeamsIc3LiveEvent::MessageDeleted { .. } => "messageDeleted".into(),
             TeamsIc3LiveEvent::Typing { .. } => "typing".into(),
+            TeamsIc3LiveEvent::Read { message_id, .. } => format!("read:{message_id}"),
             TeamsIc3LiveEvent::Changed { .. } => "changed".into(),
             TeamsIc3LiveEvent::Reconcile { reason } => format!("reconcile:{reason}"),
             TeamsIc3LiveEvent::Notify { notification, total_unread } => {

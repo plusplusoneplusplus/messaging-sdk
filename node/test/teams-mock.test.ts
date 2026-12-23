@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MockTeamsServer, TeamsIc3Session } from '../src/teams';
+import type { TeamsIc3LiveEvent } from '../src/teams';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const me = '22222222-2222-4222-8222-222222222222';
@@ -78,9 +79,52 @@ describe('IC3 session against the mock Teams server', () => {
         expect(server.messages(chat)).toEqual([]);
         await expect(session.request({ kind: 'readMessages', conversationId: '19:elsewhere@thread.v2' }))
             .rejects.toMatchObject({ code: 'NotFound' });
-        expect(() => session.watch({}, () => {})).toThrow(expect.objectContaining({ code: 'Unsupported' }));
         server.signOut();
         await expect(session.request({ kind: 'listChats' })).rejects.toMatchObject({ code: 'Authentication' });
         expect(server.requests().at(-1)).toMatchObject({ route: 'ListConversations', status: 401 });
+    });
+
+    it('streams live events and resyncs after a dropped connection', async () => {
+        const { server, session } = await connected();
+        const chat = server.createChat('oneOnOne', undefined, [ann]);
+        const events: TeamsIc3LiveEvent[] = [];
+        const until = async (test: (event: TeamsIc3LiveEvent) => boolean) => {
+            await expect.poll(() => events.some(test), { timeout: 10_000 }).toBe(true);
+            return events.find(test)!;
+        };
+        const kinds = () => events.map(e => e.kind === 'reconcile' ? `reconcile:${e.reason}` : e.kind);
+        session.watch({ notify: {} }, event => events.push(event));
+        // As the app does: the chat list tells notifications which chats are direct.
+        await session.request({ kind: 'listChats' });
+        await until(e => e.kind === 'reconcile' && e.reason === 'reconnected');
+        expect(server.connections()).toBe(1);
+
+        const hello = server.postAs(ann, chat, '<p>hello</p>');
+        expect(await until(e => e.kind === 'messageAdded')).toMatchObject({ message: { messageId: hello, authorId: ann } });
+        await until(e => e.kind === 'notify');
+        server.editAs(ann, chat, hello, '<p>hello again</p>');
+        expect((await until(e => e.kind === 'messageEdited') as Extract<TeamsIc3LiveEvent, { kind: 'messageEdited' }>).message.text.trim())
+            .toBe('hello again');
+        server.typingAs(ann, chat);
+        expect(await until(e => e.kind === 'typing')).toMatchObject({ chatId: chat, userId: ann });
+        server.readElsewhere(chat, hello);
+        expect(await until(e => e.kind === 'read')).toMatchObject({ chatId: chat, messageId: hello });
+        expect(await until(e => e.kind === 'clear')).toMatchObject({ chatId: chat, totalUnread: 0 });
+        server.deleteAs(ann, chat, hello);
+        expect(await until(e => e.kind === 'messageDeleted')).toMatchObject({ chatId: chat, messageId: hello });
+
+        events.length = 0;
+        server.dropConnections();
+        const missed = server.postAs(ann, chat, '<p>while away</p>');
+        await until(e => e.kind === 'reconcile' && e.reason === 'reconnected');
+        expect(kinds()).toEqual(['reconcile:disconnected', 'reconcile:reconnected']);
+        const history = await session.request({ kind: 'readMessages', conversationId: chat });
+        expect(history.page.items.some(m => m.messageId === missed)).toBe(true);
+        server.loseEvents();
+        await until(e => e.kind === 'reconcile' && e.reason === 'gap');
+
+        session.unwatch();
+        await until(e => e.kind === 'stopped');
+        expect(server.connections()).toBe(0);
     });
 });

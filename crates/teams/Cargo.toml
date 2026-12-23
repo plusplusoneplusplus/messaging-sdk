@@ -21,6 +21,10 @@ name = "mock_server"
 required-features = ["mock"]
 
 [[test]]
+name = "mock_live"
+required-features = ["mock"]
+
+[[test]]
 name = "client_adapter"
 required-features = ["client", "graph"]
 

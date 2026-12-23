@@ -2,6 +2,7 @@ use crate::{
     auth::TokenProvider,
     capabilities::Routes,
     http::{HttpTransport, ReqwestTransport},
+    notifications::{NotificationConnector, WebSocketConnector},
     Account, Result, Session,
 };
 use std::sync::Arc;
@@ -12,12 +13,14 @@ pub struct TeamsClient {
 pub(crate) struct Config {
     pub tokens: Arc<dyn TokenProvider>,
     pub http: Arc<dyn HttpTransport>,
+    pub notifications: Arc<dyn NotificationConnector>,
     pub routes: Routes,
     pub region: Option<crate::ic3::Region>,
 }
 pub struct TeamsClientBuilder {
     tokens: Arc<dyn TokenProvider>,
     http: Option<Arc<dyn HttpTransport>>,
+    notifications: Option<Arc<dyn NotificationConnector>>,
     routes: Routes,
     region: Option<crate::ic3::Region>,
 }
@@ -26,6 +29,7 @@ impl TeamsClient {
         TeamsClientBuilder {
             tokens,
             http: None,
+            notifications: None,
             routes: Routes::default(),
             region: None,
         }
@@ -49,6 +53,12 @@ impl TeamsClientBuilder {
         self.http = Some(http);
         self
     }
+    /// Explicit trusted live-event socket injection (the mock server's, in
+    /// tests), the partner of [`Self::transport`]. Default: Trouter over TLS.
+    pub fn notification_connector(mut self, connector: Arc<dyn NotificationConnector>) -> Self {
+        self.notifications = Some(connector);
+        self
+    }
     pub fn ic3_region(mut self, region: crate::ic3::Region) -> Self {
         self.region = Some(region);
         self
@@ -61,6 +71,9 @@ impl TeamsClientBuilder {
                     Some(http) => http,
                     None => Arc::new(ReqwestTransport::new()?),
                 },
+                notifications: self
+                    .notifications
+                    .unwrap_or_else(|| Arc::new(WebSocketConnector)),
                 routes: self.routes,
                 region: self.region,
             }),
