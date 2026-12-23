@@ -259,6 +259,12 @@ impl Notifier {
         }
     }
 
+    /// Networks give send times in whole milliseconds, so compare those: a
+    /// message sent in the millisecond this started is new.
+    fn is_old(&self, sent_at: DateTime<Utc>) -> bool {
+        sent_at.timestamp_millis() < self.started.timestamp_millis()
+    }
+
     fn added(&mut self, message: &Message) -> Option<Output> {
         let key = (message.conversation.clone(), message.id.clone());
         if !self.seen.insert(key.clone()) {
@@ -269,7 +275,7 @@ impl Notifier {
             // Writing in a conversation means it was read.
             return self.clear(&message.conversation);
         }
-        if message.deleted || message.sent_at.is_some_and(|at| at < self.started) {
+        if message.deleted || message.sent_at.is_some_and(|at| self.is_old(at)) {
             return None;
         }
         let info = self.conversations.get(&message.conversation).cloned().unwrap_or_default();
@@ -405,6 +411,20 @@ mod tests {
             Output::Show(n) => Some(n),
             _ => None,
         })
+    }
+
+    #[test]
+    fn a_message_sent_in_the_millisecond_the_watch_starts_is_new() {
+        let sent = DateTime::from_timestamp_millis(1_700_000_000_123).unwrap();
+        let started = sent + Duration::microseconds(400);
+        let mut n = Notifier::starting_at(ME.into(), NotifyPolicy::default(), started);
+        let mut at = |id: &str, sent_at| {
+            let mut m = message("dm", id, "hi");
+            m.sent_at = Some(sent_at);
+            shown(&n.handle(&added(m))).is_some()
+        };
+        assert!(at("same", sent));
+        assert!(!at("before", sent - Duration::milliseconds(1)));
     }
 
     #[test]
