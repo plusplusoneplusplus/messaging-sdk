@@ -17,6 +17,7 @@ whatsapp = { path = "../crates/whatsapp" }
 messaging-store = { path = "../crates/messaging-store" }
 messaging-session = { path = "../crates/messaging-session" }
 slack = { path = "../crates/slack", features = ["mock"] }
+telegram-user = { path = "../crates/telegram-user", features = ["mock"] }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 napi = { version = "3", default-features = false, features = ["napi5", "tokio_rt"] }

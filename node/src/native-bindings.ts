@@ -135,6 +135,8 @@ export declare class NativeMessagingImage {
 export declare class NativeMessagingSession {
   /** Checks the tokens with Slack and starts the session. */
   static connectSlack(store: NativeMessageStore, options: SlackSessionOptions, onEvent: (event: MessagingSessionEvent) => void): Promise<NativeMessagingSession>
+  /** Checks the sign-in with Telegram and starts the session. */
+  static connectTelegram(store: NativeMessageStore, options: TelegramSessionOptions, onEvent: (event: MessagingSessionEvent) => void): Promise<NativeMessagingSession>
   account(): SessionAccount
   state(): SessionState
   totalUnread(): number
@@ -163,6 +165,8 @@ export declare class NativeMessagingSession {
   download(conversationId: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer>
   /** Searches the stored chats, newest first. */
   search(text: string, conversationId: string | undefined | null, max: number): Promise<Array<StoredSearchHit>>
+  /** Ends the sign-in on the network, where it has one to end. */
+  signOut(): Promise<undefined>
   /**
    * Ends the live connection and lets go of the store; no events follow and
    * later calls fail with `Closed`. Idempotent.
@@ -249,6 +253,58 @@ export declare class NativeMockTeamsServer {
   requests(): Array<MockTeamsRequest>
 }
 
+/**
+ * A server with only the account on it, signed in as user 1000 until
+ * `revoke`. The methods ending in `As` act as another person.
+ */
+export declare class NativeMockTelegramServer {
+  static start(): Promise<NativeMockTelegramServer>
+  /** For a sign-in's `mockAddress`. */
+  get address(): string
+  /** The account's finished sign-in. */
+  get session(): string
+  get apiId(): number
+  get apiHash(): string
+  get phone(): string
+  /** The code every sign-in gets. */
+  get code(): string
+  get signedIn(): boolean
+  /** Later sign-ins need this password too. */
+  setPassword(password: string): void
+  /** Adds a person and the chat with them, `u<id>`. */
+  addUser(id: number, name: string): void
+  /** `g<id>` makes a small group, `c<id>` a large one. */
+  addGroup(chatId: string, title: string, members: Array<number>): void
+  arrange(chatId: string, pinned: boolean, archived: boolean, muted: boolean): void
+  /** Returns the message's id. The account itself is user 1000. */
+  postAs(userId: number, chatId: string, text: string): number
+  shareFileAs(userId: number, chatId: string, name: string, mimeType: string, data: Buffer): number
+  edit(chatId: string, messageId: number, text: string): void
+  delete(chatId: string, messageId: number): void
+  typeAs(userId: number, chatId: string): void
+  /** Oldest first. */
+  messages(chatId: string): Array<MockTelegramMessage>
+  readUpTo(chatId: string): number
+  /** How often the account showed as typing. */
+  typingCount(chatId: string): number
+  /** Ends the sign-in, as from the list of devices on a phone. */
+  revoke(): void
+  /**
+   * Answers the next call of a method, such as `messages.sendMessage`,
+   * with a Telegram error.
+   */
+  refuseNext(method: string, status: number, name: string): void
+  /** Cuts every connection. */
+  dropConnection(): void
+  /**
+   * Waits until the account asked `count` times in total where its live
+   * events stand, which it does whenever they start.
+   */
+  connected(count: number): Promise<undefined>
+  /** Stops the server. Idempotent. */
+  close(): void
+}
+
 /** Native-owned continuation: no URL, token or cross-session reconstruction. */
 export declare class NativeTeamsIc3Cursor {}
 
@@ -294,6 +350,16 @@ export declare class NativeTeamsIc3Session {
   /** The user dropped a queued item. */
   discardSend(localId: string): Promise<undefined>
   cancel(requestId: number): void
+}
+
+export declare class NativeTelegramSignIn {
+  static start(options: TelegramSignInOptions): Promise<NativeTelegramSignIn>
+  /** Where the code went. */
+  get codeSent(): 'app' | 'sms' | 'call' | 'email'
+  code(code: string): Promise<TelegramSignInStep>
+  password(password: string): Promise<TelegramSignInStep>
+  /** Gives the sign-in up. Idempotent. */
+  close(): void
 }
 
 export interface MessageStoreOptions {
@@ -355,6 +421,16 @@ export interface MockTeamsRequest {
   /** The endpoint, e.g. `PostMessage`; `None` for an unknown one. */
   route?: string
   status: number
+}
+
+export interface MockTelegramMessage {
+  id: number
+  fromSelf: boolean
+  text: string
+  /** The message this one answers. */
+  replyTo?: number
+  hasFile: boolean
+  reactions: Array<string>
 }
 
 export interface NativeMessagingEvent {
@@ -768,4 +844,45 @@ export interface TeamsIc3SyncReport {
 export interface TeamsIc3WatchOptions {
   /** Turns on notifications. Without it the watch only streams live events. */
   notify?: TeamsIc3NotifyPolicy
+}
+
+/** How the account's list of devices names this app. */
+export interface TelegramDevice {
+  name: string
+  appVersion: string
+}
+
+/** A finished sign-in: never log this. */
+export interface TelegramSessionOptions {
+  /** What `NativeTelegramSignIn` ended with. */
+  session: string
+  device: TelegramDevice
+  notify?: SessionNotifyPolicy
+  /** Conversations muted in the app. */
+  muted?: Array<string>
+  /** Conversations the app keeps loud, even where Telegram has them muted. */
+  unmuted?: Array<string>
+}
+
+/** Never log this. */
+export interface TelegramSignInOptions {
+  /** Names the app, with `apiHash`: from my.telegram.org. */
+  apiId: number
+  apiHash: string
+  /** With the country code, such as `+44...`. */
+  phone: string
+  device: TelegramDevice
+  /** A mock server's `address`. */
+  mockAddress?: string
+}
+
+/** Never log this. */
+export interface TelegramSignInStep {
+  /**
+   * The finished sign-in, which reads and writes as the person: keep it in
+   * the system's secret store. Missing while the account's password is.
+   */
+  session?: string
+  /** The person's own hint for the password. */
+  passwordHint?: string
 }

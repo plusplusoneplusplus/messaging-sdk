@@ -30,6 +30,8 @@ pub struct Capabilities {
     pub live_messages: bool,
     /// Change hints only: the UI re-reads on `ConversationChanged`.
     pub change_hints: bool,
+    /// The network lists this sign-in with the account and can end it.
+    pub sign_out: bool,
 }
 
 /// One signed-in account on one network. Every method defaults to
@@ -41,6 +43,11 @@ pub trait MessagingClient: Send + Sync {
     /// `None` on networks without workspaces.
     fn workspace(&self) -> Option<Workspace> {
         None
+    }
+
+    /// Ends the sign-in on the network; the client is of no use after it.
+    async fn sign_out(&self) -> Result<()> {
+        unsupported()
     }
 
     /// The live event stream. Adapters may allow only one subscriber.

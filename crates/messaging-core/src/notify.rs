@@ -259,10 +259,13 @@ impl Notifier {
         }
     }
 
-    /// Networks give send times in whole milliseconds, so compare those: a
-    /// message sent in the millisecond this started is new.
+    /// Networks give send times in whole milliseconds, some in whole seconds,
+    /// so compare those: a message sent in the one this started in is new.
     fn is_old(&self, sent_at: DateTime<Utc>) -> bool {
-        sent_at.timestamp_millis() < self.started.timestamp_millis()
+        match sent_at.timestamp_subsec_millis() {
+            0 => sent_at.timestamp() < self.started.timestamp(),
+            _ => sent_at.timestamp_millis() < self.started.timestamp_millis(),
+        }
     }
 
     fn added(&mut self, message: &Message) -> Option<Output> {
@@ -425,6 +428,10 @@ mod tests {
         };
         assert!(at("same", sent));
         assert!(!at("before", sent - Duration::milliseconds(1)));
+        // Some networks only give whole seconds.
+        let second = |at: DateTime<Utc>| DateTime::from_timestamp(at.timestamp(), 0).unwrap();
+        assert!(at("second", second(started)));
+        assert!(!at("second before", second(started) - Duration::seconds(1)));
     }
 
     #[test]

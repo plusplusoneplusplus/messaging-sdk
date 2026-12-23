@@ -12,14 +12,21 @@ export type SessionNotifyPolicy = Bindings.SessionNotifyPolicy;
 export type SessionState = Bindings.SessionState;
 export type SlackSessionOptions = Bindings.SlackSessionOptions;
 export type MockSlackMessage = Bindings.MockSlackMessage;
+export type MockTelegramMessage = Bindings.MockTelegramMessage;
+export type TelegramDevice = Bindings.TelegramDevice;
+export type TelegramSessionOptions = Bindings.TelegramSessionOptions;
+export type TelegramSignInOptions = Bindings.TelegramSignInOptions;
+export type TelegramSignInStep = Bindings.TelegramSignInStep;
 
-type SessionAddon = Pick<typeof Bindings, 'NativeMessagingSession' | 'NativeMockSlackServer'>;
+type SessionAddon = Pick<typeof Bindings,
+    'NativeMessagingSession' | 'NativeMockSlackServer' | 'NativeMockTelegramServer' | 'NativeTelegramSignIn'>;
 export function loadNativeSession(): SessionAddon {
-    const { NativeMessagingSession, NativeMockSlackServer } = loadNativeAddon() as Partial<SessionAddon>;
-    if (typeof NativeMessagingSession?.connectSlack !== 'function' || typeof NativeMockSlackServer?.start !== 'function') {
+    const { NativeMessagingSession, NativeMockSlackServer, NativeMockTelegramServer, NativeTelegramSignIn } = loadNativeAddon() as Partial<SessionAddon>;
+    if (typeof NativeMessagingSession?.connectTelegram !== 'function' || typeof NativeTelegramSignIn?.start !== 'function'
+        || typeof NativeMockSlackServer?.start !== 'function' || typeof NativeMockTelegramServer?.start !== 'function') {
         throw new NativeAddonLoadError(`messaging-sdk: missing messaging session capability. ${REBUILD_HINT}`);
     }
-    return { NativeMessagingSession, NativeMockSlackServer };
+    return { NativeMessagingSession, NativeMockSlackServer, NativeMockTelegramServer, NativeTelegramSignIn };
 }
 
 /**
@@ -35,6 +42,13 @@ export class MessagingSession {
     static async connectSlack(store: MessageStore, options: SlackSessionOptions, onEvent: (event: MessagingSessionEvent) => void): Promise<MessagingSession> {
         const { NativeMessagingSession } = loadNativeSession();
         try { return new MessagingSession(await NativeMessagingSession.connectSlack(store.native, options, onEvent)); }
+        catch (error) { return decodeMessagingError(error); }
+    }
+
+    /** `options.session` comes from a {@link TelegramSignIn}. An ended sign-in is `Authentication`. */
+    static async connectTelegram(store: MessageStore, options: TelegramSessionOptions, onEvent: (event: MessagingSessionEvent) => void): Promise<MessagingSession> {
+        const { NativeMessagingSession } = loadNativeSession();
+        try { return new MessagingSession(await NativeMessagingSession.connectTelegram(store.native, options, onEvent)); }
         catch (error) { return decodeMessagingError(error); }
     }
 
@@ -76,9 +90,15 @@ export class MessagingSession {
 
     /** Clears notifications without telling the network. */
     viewed(conversationId: string): void { this.now(n => n.viewed(conversationId)); }
-    /** Mutes in this app only; pass the muted ones again when connecting. */
+    /** Mutes or unmutes in this app only; pass the choices again when connecting. */
     setMuted(conversationId: string, muted: boolean): void { this.now(n => n.setMuted(conversationId, muted)); }
     setNotifyPolicy(policy: SessionNotifyPolicy): void { this.now(n => n.setNotifyPolicy(policy)); }
+
+    /**
+     * Ends the sign-in on the network: only Telegram has one to end, others
+     * are `Unsupported`. {@link close} the session after it.
+     */
+    signOut(): Promise<void> { return this.run(n => n.signOut()); }
 
     /**
      * Ends the live connection and lets go of the store; no events follow and
@@ -96,10 +116,54 @@ export class MessagingSession {
 }
 
 /**
+ * Signs in to a personal Telegram account: Telegram sends a code to the
+ * person's other devices, and an account may have a password too.
+ */
+export class TelegramSignIn {
+    private constructor(private readonly native: Bindings.NativeTelegramSignIn) {}
+
+    /** `Invalid` is a wrong phone number, `Configuration` a wrong `apiId` or `apiHash`. */
+    static async start(options: TelegramSignInOptions): Promise<TelegramSignIn> {
+        const { NativeTelegramSignIn } = loadNativeSession();
+        try { return new TelegramSignIn(await NativeTelegramSignIn.start(options)); }
+        catch (error) { return decodeMessagingError(error); }
+    }
+
+    /** Where the code went; `app` is a Telegram app the person already uses. */
+    get codeSent(): 'app' | 'sms' | 'call' | 'email' { return this.native.codeSent; }
+
+    /**
+     * No `session` in the answer: the account's password is needed. `Invalid`
+     * is a wrong code, `Timeout` an expired one, `NotFound` a number without
+     * an account.
+     */
+    async code(code: string): Promise<TelegramSignInStep> {
+        try { return await this.native.code(code); } catch (error) { return decodeMessagingError(error); }
+    }
+
+    /** `Invalid` is a wrong password. It is not sent, only a proof of it. */
+    async password(password: string): Promise<TelegramSignInStep> {
+        try { return await this.native.password(password); } catch (error) { return decodeMessagingError(error); }
+    }
+
+    /** Gives the sign-in up. */
+    close(): void { this.native.close(); }
+}
+
+/**
  * An in-memory Slack workspace for tests, served on loopback: connect with its
  * `baseUrl`, `token` and `appToken`. The account is `U0ME`.
  */
 export type MockSlackServer = Bindings.NativeMockSlackServer;
 export function startMockSlackServer(): Promise<MockSlackServer> {
     return loadNativeSession().NativeMockSlackServer.start();
+}
+
+/**
+ * An in-memory Telegram for tests, served on loopback: sign in with its
+ * `address`, or connect with its `session`. The account is user 1000.
+ */
+export type MockTelegramServer = Bindings.NativeMockTelegramServer;
+export function startMockTelegramServer(): Promise<MockTelegramServer> {
+    return loadNativeSession().NativeMockTelegramServer.start();
 }

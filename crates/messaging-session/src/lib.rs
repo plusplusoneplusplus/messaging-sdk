@@ -38,8 +38,9 @@ const MAX_CURSORS: usize = 200;
 
 pub struct SessionOptions {
     pub policy: NotifyPolicy,
-    /// Conversations muted in the app.
-    pub muted: Vec<ConversationId>,
+    /// Conversations muted (`true`) or not in the app, whatever the network
+    /// has. The others are muted where the network has them muted.
+    pub mutes: HashMap<ConversationId, bool>,
     /// How often to look for new chats, for reads on other devices and, while
     /// there are no live events, for new messages.
     pub refresh: Duration,
@@ -49,7 +50,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             policy: NotifyPolicy::default(),
-            muted: vec![],
+            mutes: HashMap::new(),
             refresh: Duration::from_secs(5 * 60),
         }
     }
@@ -134,7 +135,7 @@ struct Book {
     kinds: HashMap<ConversationId, ConversationKind>,
     /// `None` until listed once.
     channels: Option<Vec<Conversation>>,
-    muted: HashSet<ConversationId>,
+    mutes: HashMap<ConversationId, bool>,
     /// Chats whose stored copy has everything up to the live events.
     current: HashSet<ConversationId>,
     /// Counts how often `current` was given up.
@@ -164,7 +165,7 @@ impl ChatSession {
         let runtime =
             Handle::try_current().map_err(|_| MessagingError::new(ErrorCode::Configuration))?;
         let mut notifier = Notifier::new(client.account().id, options.policy);
-        options.muted.iter().for_each(|id| notifier.set_muted(id, true));
+        options.mutes.iter().for_each(|(id, muted)| notifier.set_muted(id, *muted));
         let one_page = SyncOptions { conversation_pages: 1, history_pages: 1 };
         let engine = SyncEngine::new(client.clone(), store.clone(), one_page);
         let inner = Arc::new(Inner {
@@ -174,10 +175,7 @@ impl ChatSession {
             engine,
             sink: Box::new(sink),
             notifier: Mutex::new(notifier),
-            book: Mutex::new(Book {
-                muted: options.muted.into_iter().collect(),
-                ..Book::default()
-            }),
+            book: Mutex::new(Book { mutes: options.mutes, ..Book::default() }),
             wake: Notify::new(),
             stop: CancellationToken::new(),
             runtime,
@@ -219,7 +217,7 @@ impl ChatSession {
         let book = inner.book();
         let shown = |c: &Conversation| c.last_activity.is_some() && c.archived != Some(true);
         let muted = |mut c: Conversation| {
-            c.muted = Some(book.muted.contains(&c.id));
+            c.muted = Some(book.mutes.get(&c.id).copied().or(c.muted).unwrap_or(false));
             c
         };
         Ok(page.items.into_iter().filter(shown).map(muted).collect())
@@ -317,15 +315,9 @@ impl ChatSession {
         self.inner.show(cleared.into_iter().collect());
     }
 
-    /// Mutes in this app only.
+    /// Mutes or unmutes in this app only.
     pub fn set_muted(&self, id: &ConversationId, muted: bool) {
-        let mut book = self.inner.book();
-        if muted {
-            book.muted.insert(id.clone());
-        } else {
-            book.muted.remove(id);
-        }
-        drop(book);
+        self.inner.book().mutes.insert(id.clone(), muted);
         self.inner.notifier().set_muted(id, muted);
     }
 
@@ -347,6 +339,11 @@ impl ChatSession {
     /// Searches the stored chats.
     pub async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
         self.inner.store.search(&self.inner.account, query).await
+    }
+
+    /// Ends the sign-in on the network. `Unsupported` where it has none to end.
+    pub async fn sign_out(&self) -> Result<()> {
+        self.inner.client.sign_out().await
     }
 
     /// Forgets everything stored for the account. Close the session first
@@ -457,8 +454,15 @@ impl Inner {
     }
 
     fn learn(&self, rows: &[Conversation]) {
-        self.notifier().update_conversations(rows);
-        self.book().kinds.extend(rows.iter().map(|row| (row.id.clone(), row.kind)));
+        let mut book = self.book();
+        book.kinds.extend(rows.iter().map(|row| (row.id.clone(), row.kind)));
+        let mut notifier = self.notifier();
+        notifier.update_conversations(rows);
+        for row in rows {
+            if let Some(muted) = book.mutes.get(&row.id) {
+                notifier.set_muted(&row.id, *muted);
+            }
+        }
     }
 
     async fn stored_page(

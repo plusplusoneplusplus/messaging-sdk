@@ -242,6 +242,7 @@ async fn unclaimed_operations_are_unsupported(h: &dyn Harness) {
         )*};
     }
     refused!(
+        can.sign_out, client.sign_out();
         can.conversations, client.conversations(None);
         can.participants, client.participants(&chat, None);
         can.history, client.messages(&chat, None);
