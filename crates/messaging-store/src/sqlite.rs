@@ -7,10 +7,12 @@
 //! runtime's blocking pool.
 
 use crate::codec::{decode, encode, ConversationRow, MessageRow, OutboxRow, SyncRow};
+use crate::sync::phase;
 use crate::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use messaging_core::{Conversation, ConversationId, Cursor, Message, MessageId, Page};
+use messaging_rules::outbox::recover;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -245,7 +247,7 @@ fn recover_outbox(db: &mut Connection) -> Result<()> {
     };
     for (account, local_id, data) in rows {
         let mut item: OutboxItem = decode::<OutboxRow>(&data)?.into();
-        if item.state == OutboxState::Sending {
+        if recover(phase(&item.state)) != phase(&item.state) {
             item.state = OutboxState::Unknown;
             tx.execute(
                 "UPDATE outbox SET data = ? WHERE account = ? AND local_id = ?",
@@ -508,7 +510,6 @@ fn prune_account(tx: &Transaction<'_>, account: i64, cutoff: i64) -> Result<u64>
     let removed = tx
         .execute("DELETE FROM messages WHERE account = ? AND at < ?", params![account, cutoff])
         .map_err(storage)? as u64;
-    let before = DateTime::from_timestamp_nanos(cutoff);
     for conversation in conversations {
         let stored: Option<Vec<u8>> = tx
             .query_row(
@@ -532,7 +533,7 @@ fn prune_account(tx: &Transaction<'_>, account: i64, cutoff: i64) -> Result<u64>
             Some(data) => Position::of(&Message::from(decode::<MessageRow>(&data)?)),
             None => None,
         };
-        merge::trim_ranges(&mut state, oldest.as_ref(), before);
+        ranges::pruned(&mut state, oldest.as_ref());
         tx.execute(
             "UPDATE sync_state SET data = ? WHERE account = ? AND conversation = ?",
             params![encode(&SyncRow::from(&state))?, account, conversation],

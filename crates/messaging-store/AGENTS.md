@@ -21,11 +21,13 @@ Local message store for `messaging-core` clients.
 ## SyncEngine
 
 - The only writer to a store. Hosts start the event stream first, call `sync_once`, feed every event to `apply_event`, call `sync_once` again on a timer, on wake and after `Reconcile`, and `backfill` when the user scrolls back.
+- Range, live/stale and send-queue decisions live in `messaging-rules` and are proved there; `ranges.rs` only turns positions into ranks. Change the rule and its proof, not the caller.
 - `SyncState.ranges` are runs held without gaps. A gap is recorded, never bridged over, so missed messages are always found again.
 - Authentication and permission errors stop `sync_once`; other errors leave that conversation stale for the next run.
 
 ## Send queue
 
 - `queue_send` stores the item before any network call; `flush_outbox` sends oldest first.
+- One flush runs at a time (`SyncEngine::sending`); the proof that nothing is sent twice relies on it.
 - Nothing is resent on its own after an unknown delivery: `Unknown` and `Failed` wait for the user (`retry_send`, `discard_send`) and hold back later sends in that conversation. Temporary errors stay `Pending` for the next flush.
 - Attachments are not queued (`Unsupported`).

@@ -22,6 +22,7 @@ impl MessagingClient for Fake {
         Capabilities { send: true, ..Default::default() }
     }
     async fn send(&self, conversation: &ConversationId, draft: Draft) -> Result<MessageId> {
+        tokio::task::yield_now().await; // Let another flush run meanwhile.
         if let Some(error) = self.results.lock().unwrap().pop_front() {
             return Err(error);
         }
@@ -146,4 +147,29 @@ async fn attachments_are_not_queued() {
         engine.queue_send(&"c".into(), &draft).await.err().map(|e| e.code),
         Some(ErrorCode::Unsupported)
     );
+}
+
+#[tokio::test]
+async fn two_flushes_at_once_send_each_message_once() {
+    let (fake, _, engine) = setup();
+    let c: ConversationId = "c".into();
+    engine.queue_send(&c, &Draft::text("one")).await.unwrap();
+    engine.queue_send(&c, &Draft::text("two")).await.unwrap();
+    let (a, b) = tokio::join!(engine.flush_outbox(), engine.flush_outbox());
+    assert_eq!(a.unwrap().sent + b.unwrap().sent, 2);
+    let sent: Vec<String> = fake.sent.lock().unwrap().iter().map(|(_, t)| t.clone()).collect();
+    assert_eq!(sent, ["one", "two"]);
+}
+
+#[tokio::test]
+async fn a_message_discarded_during_a_flush_is_not_sent() {
+    let (fake, _, engine) = setup();
+    let c: ConversationId = "c".into();
+    engine.queue_send(&c, &Draft::text("one")).await.unwrap();
+    let two = engine.queue_send(&c, &Draft::text("two")).await.unwrap();
+    let (report, discarded) =
+        tokio::join!(engine.flush_outbox(), engine.discard_send(&two.local_id));
+    discarded.unwrap();
+    assert_eq!(report.unwrap().sent, 1);
+    assert_eq!(fake.sent.lock().unwrap().len(), 1);
 }

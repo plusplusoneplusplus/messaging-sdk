@@ -16,10 +16,12 @@ sqlite = ["dep:rusqlite", "dep:serde", "dep:serde_json", "chrono/serde"]
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 messaging-core = { path = "../messaging-core" }
+messaging-rules = { path = "../messaging-rules" }
 # Must share libsqlite3-sys with the whatsapp crate (0.39): rusqlite 0.41.
 rusqlite = { version = "0.41", features = ["bundled"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 rusqlite = "0.41"

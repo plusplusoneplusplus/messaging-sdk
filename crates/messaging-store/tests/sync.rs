@@ -6,6 +6,7 @@ use messaging_store::{
     SyncOptions,
 };
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 const PAGE: usize = 2;
@@ -27,6 +28,8 @@ struct Fake {
     conversations: Mutex<Vec<Conversation>>,
     history: Mutex<HashMap<ConversationId, Vec<Message>>>,
     reads: Mutex<usize>,
+    /// Runs once, right after the next history page was read.
+    after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Fake {
@@ -66,6 +69,9 @@ impl MessagingClient for Fake {
         let all = self.history.lock().unwrap().get(conversation).cloned().unwrap_or_default();
         let items: Vec<_> = all.iter().skip(offset).take(PAGE).cloned().collect();
         let next = (offset + PAGE < all.len()).then(|| Cursor::wrap(offset + PAGE));
+        if let Some(hook) = self.after_read.lock().unwrap().take() {
+            hook();
+        }
         Ok(Page { items, next })
     }
 }
@@ -280,13 +286,73 @@ async fn a_message_for_an_unknown_conversation_marks_it_for_sync() {
     assert!(store.conversation(&me(), &"c".into()).await.unwrap().is_some());
 }
 
-#[test]
-fn ranges_merge_only_when_they_overlap() {
-    use messaging_store::sync::merge_ranges;
-    let merged = merge_ranges(vec![range(0, 2), range(6, 8)], range(2, 6));
-    assert_eq!(merged, [range(0, 8)]);
-    let apart = merge_ranges(vec![range(0, 2)], range(3, 4));
-    assert_eq!(apart, [range(0, 2), range(3, 4)]);
-    let inside = merge_ranges(vec![range(0, 9)], range(3, 4));
-    assert_eq!(inside, [range(0, 9)]);
+#[tokio::test]
+async fn a_long_absence_leaves_a_gap_that_backfill_fills_even_when_the_start_is_held() {
+    let (fake, store, engine) = setup(1);
+    fake.post("c", 0);
+    engine.sync_once().await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![range(0, 0)], true));
+    for minute in 1..9 {
+        fake.post("c", minute);
+    }
+    engine.sync_once().await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![range(0, 0), range(7, 8)], true));
+    engine.backfill(&"c".into(), 10).await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![range(0, 8)], true));
+    assert_eq!(stored_ids(&store, "c").await.len(), 9);
+    assert_eq!(engine.backfill(&"c".into(), 10).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn an_empty_conversation_that_filled_up_is_still_backfilled() {
+    let (fake, store, engine) = setup(1);
+    engine.sync_conversation(&"c".into()).await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![], true));
+    for minute in 0..6 {
+        fake.post("c", minute);
+    }
+    engine.sync_once().await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![range(4, 5)], false));
+    engine.backfill(&"c".into(), 10).await.unwrap();
+    assert_eq!(stored_ids(&store, "c").await.len(), 6);
+}
+
+#[tokio::test]
+async fn a_miss_during_a_walk_outlives_the_walk() {
+    let (fake, store, engine) = setup(1);
+    let engine = Arc::new(engine);
+    fake.post("c", 0);
+    let (hook_fake, hook_engine) = (fake.clone(), engine.clone());
+    *fake.after_read.lock().unwrap() = Some(Box::new(move || {
+        // Posted after the page was read; the stream only hints at it.
+        hook_fake.post("c", 1);
+        let hint = Event::ConversationChanged { conversation: "c".into(), thread: None };
+        let mut hint = Box::pin(hook_engine.apply_event(&hint));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(hint.as_mut().poll(&mut cx).is_ready());
+    }));
+    engine.sync_once().await.unwrap();
+    assert_eq!(engine.pending().unwrap(), [ConversationId::new("c")]);
+    fake.post("c", 2);
+    engine.apply_event(&Event::MessageAdded(Box::new(msg("c", 2)))).await.unwrap();
+    assert_eq!(held(&store, "c").await.0, [range(0, 0)], "no bridge over the missed message");
+    engine.sync_once().await.unwrap();
+    assert_eq!(stored_ids(&store, "c").await.len(), 3);
+}
+
+#[tokio::test]
+async fn pruned_messages_are_not_marked_held_by_a_resumed_backfill() {
+    let (fake, store, engine) = setup(2);
+    for minute in 0..8 {
+        fake.post("c", minute);
+    }
+    engine.sync_once().await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![range(4, 7)], false));
+    store.prune(&me(), at(6)).await.unwrap();
+    engine.backfill(&"c".into(), 10).await.unwrap();
+    // The walk resumed below 4, so 5 is still missing.
+    assert_eq!(held(&store, "c").await, (vec![range(0, 4), range(6, 7)], true));
+    engine.backfill(&"c".into(), 10).await.unwrap();
+    assert_eq!(held(&store, "c").await, (vec![range(0, 7)], true));
+    assert_eq!(stored_ids(&store, "c").await.len(), 8);
 }

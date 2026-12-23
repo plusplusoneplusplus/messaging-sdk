@@ -216,7 +216,7 @@ impl MessageStore for MemoryStore {
             }
             removed += old.len() as u64;
             if let Some(state) = account.sync.get_mut(conversation) {
-                merge::trim_ranges(state, thread.by_position.keys().next(), before);
+                ranges::pruned(state, thread.by_position.keys().next());
             }
         }
         Ok(removed)

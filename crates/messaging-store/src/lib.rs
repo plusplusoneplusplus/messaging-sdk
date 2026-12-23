@@ -22,6 +22,7 @@ pub mod conformance;
 mod host;
 mod memory;
 pub mod merge;
+mod ranges;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 mod store;
