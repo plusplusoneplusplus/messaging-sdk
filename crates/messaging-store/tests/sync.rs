@@ -30,6 +30,8 @@ struct Fake {
     reads: Mutex<usize>,
     /// Runs once, right after the next history page was read.
     after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs once, right after the next conversation list was read.
+    after_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Fake {
@@ -37,10 +39,14 @@ impl Fake {
         let message = msg(conversation, minute);
         let mut rows = self.conversations.lock().unwrap();
         match rows.iter_mut().find(|c| c.id.as_str() == conversation) {
-            Some(row) => row.last_activity = message.sent_at,
+            Some(row) => {
+                row.last_activity = message.sent_at;
+                row.last_message = Some(message.clone());
+            }
             None => {
                 let mut row = Conversation::new(conversation, ConversationKind::Group);
                 row.last_activity = message.sent_at;
+                row.last_message = Some(message.clone());
                 rows.push(row);
             }
         }
@@ -57,7 +63,11 @@ impl MessagingClient for Fake {
         Capabilities { conversations: true, history: true, ..Default::default() }
     }
     async fn conversations(&self, _: Option<&Cursor>) -> Result<Page<Conversation>> {
-        Ok(Page::last(self.conversations.lock().unwrap().clone()))
+        let page = Page::last(self.conversations.lock().unwrap().clone());
+        if let Some(hook) = self.after_list.lock().unwrap().take() {
+            hook();
+        }
+        Ok(page)
     }
     async fn messages(
         &self,
@@ -338,6 +348,37 @@ async fn a_miss_during_a_walk_outlives_the_walk() {
     assert_eq!(held(&store, "c").await.0, [range(0, 0)], "no bridge over the missed message");
     engine.sync_once().await.unwrap();
     assert_eq!(stored_ids(&store, "c").await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_list_read_before_a_live_message_keeps_that_message_as_the_last() {
+    let (fake, store, engine) = setup(1);
+    let engine = Arc::new(engine);
+    fake.post("c", 0);
+    engine.sync_once().await.unwrap();
+    fake.conversations.lock().unwrap()[0].unread = Some(false);
+    let (hook_fake, hook_engine) = (fake.clone(), engine.clone());
+    *fake.after_list.lock().unwrap() = Some(Box::new(move || {
+        hook_fake.post("c", 1);
+        let live = Event::MessageAdded(Box::new(msg("c", 1)));
+        let mut live = Box::pin(hook_engine.apply_event(&live));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(live.as_mut().poll(&mut cx).is_ready());
+    }));
+    engine.sync_once().await.unwrap();
+    let last = || async {
+        let row = store.conversation(&me(), &"c".into()).await.unwrap().unwrap();
+        (row.last_message.unwrap().id.to_string(), row.unread)
+    };
+    assert_eq!(last().await, ("m001".to_owned(), Some(true)));
+
+    // A last message that is gone from the list goes from the row too.
+    let first = msg("c", 0);
+    let mut row = fake.conversations.lock().unwrap()[0].clone();
+    (row.last_activity, row.last_message) = (first.sent_at, Some(first));
+    fake.conversations.lock().unwrap()[0] = row;
+    engine.sync_once().await.unwrap();
+    assert_eq!(last().await.0, "m000");
 }
 
 #[tokio::test]
