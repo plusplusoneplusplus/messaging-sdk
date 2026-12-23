@@ -59,6 +59,8 @@ struct State {
     /// Where an unfinished history walk continues, and the oldest message
     /// the walk already held (so the next run joins its range).
     cursors: HashMap<ConversationId, (Cursor, Position)>,
+    /// Conversations that got a live message since the last list page was asked for.
+    live_since_page: HashSet<ConversationId>,
 }
 
 impl State {
@@ -74,7 +76,7 @@ pub struct SyncEngine {
     account: AccountKey,
     options: SyncOptions,
     state: Mutex<State>,
-    /// Held while a conversation's `SyncState` is read, changed and written.
+    /// Held while a conversation's `SyncState` or list row is read, changed and written.
     ranges: tokio::sync::Mutex<()>,
     /// Held for a whole flush, so two flushes never send the same item.
     sending: tokio::sync::Mutex<()>,
@@ -161,9 +163,12 @@ impl SyncEngine {
         let mut cursor: Option<Cursor> = None;
         let mut count = 0;
         for _ in 0..self.options.conversation_pages.max(1) {
-            let page = self.client.conversations(cursor.as_ref()).await?;
+            self.state()?.live_since_page.clear();
+            let mut page = self.client.conversations(cursor.as_ref()).await?;
+            let gate = self.ranges.lock().await;
+            let live = std::mem::take(&mut self.state()?.live_since_page);
             let mut changed = vec![];
-            for row in &page.items {
+            for row in &mut page.items {
                 let stored = self.store.conversation(&self.account, &row.id).await?;
                 let newer = match (&stored, row.last_activity) {
                     (None, _) => true,
@@ -174,10 +179,17 @@ impl SyncEngine {
                 if newer || unsynced {
                     changed.push(row.id.clone());
                 }
+                // The page can be older than a live message that came while it was read.
+                if live.contains(&row.id)
+                    && stored.is_some_and(|s| s.last_activity > row.last_activity)
+                {
+                    (row.last_message, row.unread, row.unread_count) = (None, None, None);
+                }
             }
             let mut txn = self.store.transaction(&self.account).await?;
             txn.upsert_conversations(&page.items).await?;
             txn.commit().await?;
+            drop(gate);
             count += page.items.len();
             let mut state = self.state()?;
             changed.iter().for_each(|id| state.marks(id).missed());
@@ -398,6 +410,7 @@ impl SyncEngine {
             txn.set_sync_state(&state).await?;
         }
         if added {
+            self.state()?.live_since_page.insert(id.clone());
             match self.store.conversation(&self.account, &id).await? {
                 Some(mut row) => {
                     if row.last_activity.is_none_or(|at| Some(at) <= message.sent_at) {
