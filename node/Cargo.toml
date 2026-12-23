@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "N-API bindings for messaging-sdk (Teams IC3 session, WhatsApp connector)"
+description = "N-API bindings for messaging-sdk (Teams IC3 session, WhatsApp connector, chat session)"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -15,6 +15,8 @@ messaging-core = { path = "../crates/messaging-core" }
 messaging-connector = { path = "../crates/messaging-connector", features = ["napi"] }
 whatsapp = { path = "../crates/whatsapp" }
 messaging-store = { path = "../crates/messaging-store" }
+messaging-session = { path = "../crates/messaging-session" }
+slack = { path = "../crates/slack", features = ["mock"] }
 async-trait = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 napi = { version = "3", default-features = false, features = ["napi5", "tokio_rt"] }

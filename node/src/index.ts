@@ -1,6 +1,7 @@
 /**
  * Node bindings for messaging-sdk: the Teams IC3 session, the WhatsApp
- * messaging connector and the local message store.
+ * messaging connector, the local message store and the messaging session
+ * (Slack).
  *
  * The native code is the `messaging-node` crate in this folder. A host addon
  * that links it hands its module over with {@link configureNativeAddon};
@@ -15,6 +16,11 @@ export type {
     MessageStoreOptions, StoreAccount, StoredConversation, StoredMessage, StoredMessagesQuery,
     StoredOutboxItem, StoredSearchHit,
 } from './store';
+export { loadNativeSession, MessagingSession, startMockSlackServer } from './session';
+export type {
+    MessagingSessionEvent, MockSlackMessage, MockSlackServer, SessionAccount, SessionDraft, SessionMessagePage,
+    SessionNotification, SessionNotifyPolicy, SessionState, SlackSessionOptions,
+} from './session';
 export type {
     ConnectorStatus, MessagingConnector, MessagingConnectorOptions, MessagingRequestOptions,
     MessagingSendOptions, MessagingMention, MessagingTarget, MessagingOutboundMedia,

@@ -55,6 +55,14 @@ pub struct Account {
     pub display_name: Option<String>,
 }
 
+/// Where an account lives, on networks split into separate workspaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: String,
+    /// Untrusted provider text.
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ConversationKind {
     /// One-to-one chat.
@@ -226,6 +234,10 @@ pub struct Message {
     /// `None` means unknown, not "no mentions".
     pub mentions: Option<Vec<Mention>>,
     pub reply_to: Option<MessageId>,
+    /// Who wrote the `reply_to` message, when the network says so.
+    pub reply_to_author: Option<UserId>,
+    /// How many replies its thread has, when the network says so.
+    pub reply_count: Option<u32>,
     pub attachments: Vec<Attachment>,
     /// `None` means the adapter did not read reactions.
     pub reactions: Option<Vec<Reaction>>,
@@ -245,6 +257,8 @@ impl Message {
             body: Body::default(),
             mentions: None,
             reply_to: None,
+            reply_to_author: None,
+            reply_count: None,
             attachments: vec![],
             reactions: None,
         }

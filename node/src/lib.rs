@@ -1,10 +1,10 @@
-//! N-API bindings for messaging-sdk: the Teams IC3 session and the WhatsApp
-//! messaging connector.
+//! N-API bindings for messaging-sdk: the Teams IC3 session, the WhatsApp
+//! messaging connector, the local store and the chat session (Slack).
 //!
 //! Built on its own as `messaging-node.<triple>.node`, or linked as an rlib
 //! into a host addon that bundles several SDKs' bindings. Everything here is
-//! marshalling; the logic lives in the `teams`, `whatsapp` and
-//! `messaging-connector` crates.
+//! marshalling; the logic lives in the `teams`, `whatsapp`,
+//! `slack`, `messaging-session` and `messaging-connector` crates.
 
 #![deny(clippy::all)]
 // Test builds compile the crate as a test binary, where the N-API proc
@@ -12,6 +12,8 @@
 #![cfg_attr(test, allow(dead_code))]
 
 mod messaging;
+mod session;
+mod slack_mock;
 mod store;
 mod teams;
 

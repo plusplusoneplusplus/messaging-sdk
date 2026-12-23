@@ -1777,12 +1777,14 @@ dependencies = [
  "chrono",
  "messaging-connector",
  "messaging-core",
+ "messaging-session",
  "messaging-store",
  "napi",
  "napi-build",
  "napi-derive",
  "reqwest",
  "serde_json",
+ "slack",
  "teams",
  "tokio",
  "tokio-util",
@@ -1796,6 +1798,19 @@ dependencies = [
  "verus_builtin",
  "verus_builtin_macros",
  "vstd",
+]
+
+[[package]]
+name = "messaging-session"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "messaging-connector",
+ "messaging-core",
+ "messaging-store",
+ "messaging-testkit",
+ "slack",
+ "tokio",
 ]
 
 [[package]]

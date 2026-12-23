@@ -1,0 +1,20 @@
+[package]
+name = "messaging-session"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/plusplusoneplusplus/messaging-sdk"
+publish = false
+description = "One signed-in account as a chat app shows it: any messaging-core client with its store, live events and notifications"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+messaging-connector = { path = "../messaging-connector" }
+messaging-core = { path = "../messaging-core" }
+messaging-store = { path = "../messaging-store", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+messaging-testkit = { path = "../messaging-testkit" }
+slack = { path = "../slack", features = ["mock"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

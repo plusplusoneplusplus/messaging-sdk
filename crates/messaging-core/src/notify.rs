@@ -17,7 +17,7 @@ use std::fmt;
 /// Longest preview, in characters, before it is cut with an ellipsis.
 pub const PREVIEW_CHARS: usize = 140;
 
-/// Which group, meeting and channel messages notify. Direct messages always do.
+/// Which messages outside direct chats notify. Direct messages always do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GroupAlerts {
     /// Every message.
@@ -31,7 +31,10 @@ pub enum GroupAlerts {
 
 #[derive(Clone, Debug)]
 pub struct NotifyPolicy {
+    /// Group and meeting chats.
     pub groups: GroupAlerts,
+    /// Channels and their threads.
+    pub channels: GroupAlerts,
     /// Keep counting unread messages but show nothing.
     pub do_not_disturb: bool,
     /// How many message ids to remember for de-duplication and replies.
@@ -40,7 +43,12 @@ pub struct NotifyPolicy {
 
 impl Default for NotifyPolicy {
     fn default() -> Self {
-        Self { groups: GroupAlerts::default(), do_not_disturb: false, memory: 4096 }
+        Self {
+            groups: GroupAlerts::default(),
+            channels: GroupAlerts::default(),
+            do_not_disturb: false,
+            memory: 4096,
+        }
     }
 }
 
@@ -268,35 +276,41 @@ impl Notifier {
         if info.muted {
             return None;
         }
-        let unread = self.unread.entry(message.conversation.clone()).or_insert(0);
-        *unread = unread.saturating_add(1);
-        let unread = *unread;
-
         let mentioned = message
             .mentions
             .as_ref()
             .is_some_and(|mentions| mentions.iter().any(|m| m.user == self.me));
-        let replied = message
-            .reply_to
-            .as_ref()
-            .is_some_and(|id| self.mine.contains(&(message.conversation.clone(), id.clone())));
+        let replied = message.reply_to_author.as_ref() == Some(&self.me)
+            || message
+                .reply_to
+                .as_ref()
+                .is_some_and(|id| self.mine.contains(&(message.conversation.clone(), id.clone())));
+        let channel =
+            matches!(info.kind, Some(ConversationKind::Channel | ConversationKind::Thread));
+        let alerts = if channel { self.policy.channels } else { self.policy.groups };
         let direct = matches!(
             info.kind,
             None | Some(ConversationKind::Direct) | Some(ConversationKind::SelfNotes)
         );
         let reason = if direct {
-            Reason::Direct
-        } else if self.policy.groups == GroupAlerts::Off {
-            return None;
+            Some(Reason::Direct)
+        } else if alerts == GroupAlerts::Off {
+            None
         } else if mentioned {
-            Reason::Mention
+            Some(Reason::Mention)
         } else if replied {
-            Reason::Reply
-        } else if self.policy.groups == GroupAlerts::All {
-            Reason::Group
+            Some(Reason::Reply)
         } else {
-            return None;
+            (alerts == GroupAlerts::All).then_some(Reason::Group)
         };
+        if channel && reason.is_none() {
+            // Channels are busy: only what is meant for me counts as unread.
+            return None;
+        }
+        let unread = self.unread.entry(message.conversation.clone()).or_insert(0);
+        *unread = unread.saturating_add(1);
+        let unread = *unread;
+        let reason = reason?;
         if self.policy.do_not_disturb {
             return None;
         }
@@ -491,6 +505,24 @@ mod tests {
         assert!(matches!(&n.handle(&added(mine))[..], [Output::Clear { .. }]));
         n.handle(&added(message("dm", "5", "z")));
         assert!(matches!(n.mark_read(&"dm".into()), Some(Output::Clear { .. })));
+    }
+
+    #[test]
+    fn channels_only_count_what_is_for_me() {
+        let mut n = notifier(NotifyPolicy { groups: GroupAlerts::All, ..Default::default() });
+        n.update_conversations(&[Conversation::new("channel", ConversationKind::Channel)]);
+        assert!(n.handle(&added(message("channel", "1", "chatter"))).is_empty());
+        assert_eq!(n.total_unread(), 0);
+        let mut mention = message("channel", "2", "hi");
+        mention.mentions = Some(vec![Mention { user: ME.into(), display_name: "Me".into() }]);
+        let out = n.handle(&added(mention));
+        assert_eq!(shown(&out).unwrap().reason, Reason::Mention);
+        // A reply to a message sent before this client started.
+        let mut reply = message("channel", "3", "yes");
+        reply.reply_to = Some("old".into());
+        reply.reply_to_author = Some(ME.into());
+        assert_eq!(shown(&n.handle(&added(reply))).unwrap().reason, Reason::Reply);
+        assert_eq!(n.total_unread(), 2);
     }
 
     #[test]
