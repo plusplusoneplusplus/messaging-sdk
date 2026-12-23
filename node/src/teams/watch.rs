@@ -1,5 +1,4 @@
-//! Live Teams events over Trouter, plus new-message notifications decided by
-//! `messaging_core::notify`. One watch per session; it asks for credentials as
+//! `teams::live` for JavaScript. One watch per session; it asks for credentials as
 //! request id [`WATCH_REQUEST_ID`](super::credentials::WATCH_REQUEST_ID).
 
 use super::{
@@ -7,25 +6,18 @@ use super::{
     reads::{publish_message, TeamsIc3Message},
     Lifetime,
 };
-use messaging_core::{
-    notify::{GroupAlerts, Notifier, NotifyPolicy, Output, Reason},
-    Conversation as CoreConversation, ConversationId, ConversationKind,
-};
+use messaging_core::notify::{GroupAlerts, NotifyPolicy, Reason};
 use napi::{
     bindgen_prelude::Function,
     threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
     Result,
 };
 use napi_derive::napi;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use teams::{
-    client_adapter::{encode, hint_event, to_conversation},
-    notifications::{ChangeHint, NotificationOptions, ReconcileReason},
-    CancellationToken, Chat, ChatId, ChatKind, Conversation as Target, ErrorCode, Session,
+    live::{LiveEvent, LiveWatch},
+    ErrorCode, Session,
 };
-
-/// Events buffered between Trouter and this watch before a Reconcile(overflow).
-const CAPACITY: usize = 256;
 
 #[napi(object)]
 pub struct TeamsIc3NotifyPolicy {
@@ -127,156 +119,57 @@ pub enum TeamsIc3LiveEvent {
 
 type Callback =
     ThreadsafeFunction<TeamsIc3LiveEvent, (), TeamsIc3LiveEvent, napi::Status, false, true>;
-type Sink = Box<dyn Fn(TeamsIc3LiveEvent) + Send + Sync>;
 
-pub(super) struct Watch {
-    stop: CancellationToken,
-    sink: Sink,
-    notifier: Option<Mutex<Notifier>>,
-    /// The session's attached store, if any: every event is applied to it.
-    engine: super::sync::EngineSlot,
-}
-
-impl Watch {
-    fn emit(&self, event: TeamsIc3LiveEvent) {
-        if !self.stop.is_cancelled() || matches!(event, TeamsIc3LiveEvent::Stopped { .. }) {
-            (self.sink)(event);
-        }
-    }
-
-    fn with_notifier<T>(&self, f: impl FnOnce(&mut Notifier) -> T) -> Option<T> {
-        self.notifier.as_ref().map(|n| f(&mut n.lock().unwrap_or_else(|e| e.into_inner())))
-    }
-
-    fn outputs(&self, outputs: Vec<Output>) {
-        for output in outputs {
-            let total = self.with_notifier(|n| n.total_unread()).unwrap_or(0);
-            self.emit(match output {
-                Output::Show(n) => TeamsIc3LiveEvent::Notify {
-                    notification: TeamsIc3Notification {
-                        chat_id: chat_id(&n.conversation),
-                        message_id: n.message.as_str().to_owned(),
-                        title: n.title,
-                        sender: n.sender,
-                        preview: n.preview,
-                        reason: match n.reason {
-                            Reason::Direct => "direct",
-                            Reason::Mention => "mention",
-                            Reason::Reply => "reply",
-                            Reason::Group => "group",
-                        }
-                        .into(),
-                        unread: n.unread,
-                        at: n.at.map(|at| at.to_rfc3339()),
-                    },
-                    total_unread: total,
-                },
-                Output::Retract { conversation, message } => TeamsIc3LiveEvent::Retract {
-                    chat_id: chat_id(&conversation),
-                    message_id: message.as_str().to_owned(),
-                    total_unread: total,
-                },
-                Output::Clear { conversation } => TeamsIc3LiveEvent::Clear {
-                    chat_id: chat_id(&conversation),
-                    total_unread: total,
-                },
-            });
-        }
-    }
-
-    /// Learn chat kinds, titles and read state from a chat list page.
-    pub(super) fn learn(&self, chats: &[Chat], me: &str) {
-        self.with_notifier(|n| {
-            let conversations: Vec<CoreConversation> =
-                chats.iter().cloned().map(|chat| to_conversation(chat, me)).collect();
-            n.update_conversations(&conversations);
-        });
-    }
-
-    /// The user read a chat in this app (or marked it read).
-    pub(super) fn read(&self, chat: &ChatId) {
-        if let Some(Some(output)) = self.with_notifier(|n| n.mark_read(&conversation(chat))) {
-            self.outputs(vec![output]);
-        }
-    }
-
-    pub(super) fn set_muted(&self, chat: &ChatId, muted: bool) -> bool {
-        self.with_notifier(|n| n.set_muted(&conversation(chat), muted)).is_some()
-    }
-
-    pub(super) fn set_policy(&self, policy: NotifyPolicy) -> bool {
-        self.with_notifier(|n| n.set_policy(policy)).is_some()
-    }
-
-    fn hint(&self, hint: ChangeHint, me: &str) -> messaging_core::Event {
-        let core = hint_event(hint.clone(), me);
-        let event = match hint {
-            ChangeHint::Message(live) => {
-                let live = *live;
-                if let Some(kind) = live.detail.chat_kind {
-                    // A chat first seen live: learn its kind before deciding.
-                    self.with_notifier(|n| {
-                        n.update_conversations(&[CoreConversation::new(
-                            conversation(&live.conversation),
-                            match kind {
-                                ChatKind::OneOnOne => ConversationKind::Direct,
-                                ChatKind::Group => ConversationKind::Group,
-                                ChatKind::Meeting => ConversationKind::Meeting,
-                            },
-                        )])
-                    });
-                }
-                let message = publish_message(&live.conversation, live.detail);
-                if live.edited {
-                    TeamsIc3LiveEvent::MessageEdited { message }
-                } else {
-                    TeamsIc3LiveEvent::MessageAdded { message }
-                }
+impl From<LiveEvent> for TeamsIc3LiveEvent {
+    fn from(event: LiveEvent) -> Self {
+        let text = |id: &str| id.to_owned();
+        match event {
+            LiveEvent::MessageAdded { chat, message } => {
+                Self::MessageAdded { message: publish_message(&chat, *message) }
             }
-            ChangeHint::Deleted { conversation, message } => TeamsIc3LiveEvent::MessageDeleted {
-                chat_id: conversation.as_str().to_owned(),
-                message_id: message.as_str().to_owned(),
+            LiveEvent::MessageEdited { chat, message } => {
+                Self::MessageEdited { message: publish_message(&chat, *message) }
+            }
+            LiveEvent::MessageDeleted { chat, message } => Self::MessageDeleted {
+                chat_id: text(chat.as_str()),
+                message_id: text(message.as_str()),
             },
-            ChangeHint::Typing { conversation, user } => TeamsIc3LiveEvent::Typing {
-                chat_id: conversation.as_str().to_owned(),
-                user_id: user.as_str().to_owned(),
+            LiveEvent::Typing { chat, user } => {
+                Self::Typing { chat_id: text(chat.as_str()), user_id: text(user.as_str()) }
+            }
+            LiveEvent::Read { chat, up_to } => {
+                Self::Read { chat_id: text(chat.as_str()), message_id: text(up_to.as_str()) }
+            }
+            LiveEvent::Changed { chat, root } => Self::Changed {
+                chat_id: text(chat.as_str()),
+                root_message_id: root.map(|r| text(r.as_str())),
             },
-            ChangeHint::Read { conversation, up_to } => TeamsIc3LiveEvent::Read {
-                chat_id: conversation.as_str().to_owned(),
-                message_id: up_to.as_str().to_owned(),
+            LiveEvent::Reconcile(reason) => Self::Reconcile { reason: reason.name().into() },
+            LiveEvent::Notify { chat, notification: n, total_unread } => Self::Notify {
+                notification: TeamsIc3Notification {
+                    chat_id: chat,
+                    message_id: text(n.message.as_str()),
+                    title: n.title,
+                    sender: n.sender,
+                    preview: n.preview,
+                    reason: match n.reason {
+                        Reason::Direct => "direct",
+                        Reason::Mention => "mention",
+                        Reason::Reply => "reply",
+                        Reason::Group => "group",
+                    }
+                    .into(),
+                    unread: n.unread,
+                    at: n.at.map(|at| at.to_rfc3339()),
+                },
+                total_unread,
             },
-            ChangeHint::Changed { conversation, root } => TeamsIc3LiveEvent::Changed {
-                chat_id: conversation.as_str().to_owned(),
-                root_message_id: root.map(|r| r.as_str().to_owned()),
-            },
-            ChangeHint::Reconcile(reason) => TeamsIc3LiveEvent::Reconcile {
-                reason: match reason {
-                    ReconcileReason::Startup => "startup",
-                    ReconcileReason::Reconnected => "reconnected",
-                    ReconcileReason::Gap => "gap",
-                    ReconcileReason::Overflow => "overflow",
-                    ReconcileReason::Disconnected => "disconnected",
-                }
-                .into(),
-            },
-        };
-        self.emit(event);
-        if let Some(outputs) = self.with_notifier(|n| n.handle(&core)) {
-            self.outputs(outputs);
+            LiveEvent::Retract { chat, message, total_unread } => {
+                Self::Retract { chat_id: chat, message_id: message, total_unread }
+            }
+            LiveEvent::Clear { chat, total_unread } => Self::Clear { chat_id: chat, total_unread },
+            LiveEvent::Stopped { reason } => Self::Stopped { reason },
         }
-        core
-    }
-}
-
-fn conversation(chat: &ChatId) -> ConversationId {
-    encode(&Target::Chat(chat.clone()))
-}
-
-/// Back from a messaging-core id to the raw IC3 chat id the JS side uses.
-fn chat_id(id: &ConversationId) -> String {
-    match teams::client_adapter::decode(id) {
-        Ok(Target::Chat(chat)) => chat.as_str().to_owned(),
-        _ => id.as_str().to_owned(),
     }
 }
 
@@ -294,85 +187,49 @@ pub(super) fn start(
     if lifetime.cancellation.is_cancelled() {
         return Err(error(teams::Error::new(ErrorCode::Closed)));
     }
-    let me = session.account().user.as_str().to_owned();
-    let notifier = options
-        .notify
-        .map(|policy| {
-            policy.policy().map(|policy| {
-                Mutex::new(Notifier::new(messaging_core::UserId::new(me.clone()), policy))
-            })
-        })
-        .transpose()
-        .map_err(error)?;
+    let policy = options.notify.map(|policy| policy.policy()).transpose().map_err(error)?;
     let callback: Callback =
         callback.build_threadsafe_function().callee_handled::<false>().weak::<true>().build()?;
-    let sink: Sink = Box::new(move |event| {
-        callback.call(event, ThreadsafeFunctionCallMode::NonBlocking);
-    });
-    let watch = Arc::new(Watch {
-        stop: lifetime.cancellation.child_token(),
-        sink,
-        notifier,
-        engine: lifetime.engine.clone(),
-    });
+    let watch = Arc::new(LiveWatch::new(
+        &session.account().user,
+        policy,
+        lifetime.cancellation.child_token(),
+        move |event| {
+            callback.call(event.into(), ThreadsafeFunctionCallMode::NonBlocking);
+        },
+    ));
     {
         let mut current = lifetime.watch.lock().unwrap_or_else(|e| e.into_inner());
-        if current.as_ref().is_some_and(|w| !w.stop.is_cancelled()) {
+        if current.as_ref().is_some_and(|w| !w.is_stopped()) {
             return Err(error(teams::Error::new(ErrorCode::InvalidTarget)));
         }
         *current = Some(watch.clone());
     }
+    // The session's attached store, if any: every event is applied to it.
+    let store = lifetime.engine.clone();
     napi::bindgen_prelude::spawn(async move {
-        let reason = run(&session, &watch, &me).await;
-        watch.stop.cancel();
-        watch.emit(TeamsIc3LiveEvent::Stopped { reason });
+        watch
+            .run(&session, |event| {
+                let engine = super::sync::current(&store);
+                async move {
+                    // A store failure only costs a later reconcile, never the stream.
+                    if let Some(engine) = engine {
+                        let _ = engine.apply_event(&event).await;
+                    }
+                }
+            })
+            .await;
     });
     Ok(())
 }
 
-async fn run(session: &Session, watch: &Watch, me: &str) -> String {
-    let mut hints = match session.notifications_with_options(
-        CAPACITY,
-        session.notification_connector(),
-        NotificationOptions { content: true },
-    ) {
-        Ok(hints) => hints,
-        // Disposed before the stream started: the same end as a later dispose.
-        Err(_) if session.is_closed() => return "closed".to_owned(),
-        Err(failure) => return format!("{:?}", failure.code),
-    };
-    let reason = loop {
-        tokio::select! {
-            biased;
-            _ = watch.stop.cancelled() => break "unwatched".to_owned(),
-            hint = hints.next() => match hint {
-                Some(hint) => {
-                    let core = watch.hint(hint, me);
-                    // In order, before the next event; a store failure only
-                    // costs a later reconcile, never the stream.
-                    if let Some(engine) = super::sync::current(&watch.engine) {
-                        let _ = engine.apply_event(&core).await;
-                    }
-                }
-                None => break "closed".to_owned(),
-            },
-        }
-    };
-    let _ = hints.close().await;
-    if session.is_closed() {
-        "closed".to_owned()
-    } else {
-        reason
-    }
-}
-
 pub(super) fn stop(lifetime: &Lifetime) {
     if let Some(watch) = lifetime.watch.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        watch.stop.cancel();
+        watch.stop();
     }
 }
 
-pub(super) fn current(lifetime: &Lifetime) -> Option<Arc<Watch>> {
+pub(super) fn current(lifetime: &Lifetime) -> Option<Arc<LiveWatch>> {
     lifetime.watch.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

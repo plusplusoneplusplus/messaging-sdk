@@ -33,6 +33,18 @@ pub enum ReconcileReason {
     Overflow,
     Disconnected,
 }
+
+impl ReconcileReason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Reconnected => "reconnected",
+            Self::Gap => "gap",
+            Self::Overflow => "overflow",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub enum ChangeHint {
     Changed {

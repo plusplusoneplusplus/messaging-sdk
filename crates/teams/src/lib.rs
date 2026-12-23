@@ -13,6 +13,8 @@ pub mod content;
 pub mod error;
 pub mod http;
 pub mod ic3;
+#[cfg(feature = "client")]
+pub mod live;
 pub mod mcp;
 #[cfg(feature = "mock")]
 pub mod mock;
