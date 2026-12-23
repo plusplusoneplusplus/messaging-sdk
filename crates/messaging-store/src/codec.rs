@@ -50,6 +50,10 @@ pub(crate) struct MessageRow {
     #[serde(default)]
     reply_to: Option<String>,
     #[serde(default)]
+    reply_to_author: Option<String>,
+    #[serde(default)]
+    reply_count: Option<u32>,
+    #[serde(default)]
     attachments: Vec<AttachmentRow>,
     #[serde(default)]
     reactions: Option<Vec<(String, Vec<String>)>>,
@@ -119,6 +123,8 @@ impl From<&Message> for MessageRow {
                 list.iter().map(|x| (x.user.as_str().into(), x.display_name.clone())).collect()
             }),
             reply_to: m.reply_to.as_ref().map(|id| id.as_str().into()),
+            reply_to_author: m.reply_to_author.as_ref().map(|id| id.as_str().into()),
+            reply_count: m.reply_count,
             attachments: m
                 .attachments
                 .iter()
@@ -159,6 +165,8 @@ impl From<MessageRow> for Message {
                 .collect()
         });
         m.reply_to = r.reply_to.map(Into::into);
+        m.reply_to_author = r.reply_to_author.map(Into::into);
+        m.reply_count = r.reply_count;
         m.attachments = r
             .attachments
             .into_iter()

@@ -131,6 +131,83 @@ export declare class NativeMessagingImage {
   cancel(requestId: number): void
 }
 
+/** One signed-in account. The store it was made with may hold others too. */
+export declare class NativeMessagingSession {
+  /** Checks the tokens with Slack and starts the session. */
+  static connectSlack(store: NativeMessageStore, options: SlackSessionOptions, onEvent: (event: MessagingSessionEvent) => void): Promise<NativeMessagingSession>
+  account(): SessionAccount
+  state(): SessionState
+  totalUnread(): number
+  /** `direct`, `group`, `channel`..., once the session has met it. */
+  kind(conversationId: string): string | null
+  /** Direct and group chats, newest activity first. */
+  chats(): Promise<Array<StoredConversation>>
+  /** The channels the account is in, by name. */
+  channels(): Promise<Array<StoredConversation>>
+  messages(conversationId: string, page?: string | undefined | null): Promise<SessionMessagePage>
+  /** A message and the replies to it, oldest first. */
+  thread(conversationId: string, rootMessageId: string): Promise<Array<StoredMessage>>
+  /** Returns the new message's id. */
+  send(conversationId: string, draft: SessionDraft): Promise<string>
+  edit(conversationId: string, messageId: string, draft: SessionDraft): Promise<undefined>
+  delete(conversationId: string, messageId: string): Promise<undefined>
+  /** `reaction` is an emoji or the network's name for one. */
+  react(conversationId: string, messageId: string, reaction: string): Promise<undefined>
+  setTyping(conversationId: string): Promise<undefined>
+  /** Moves the read position on the network and clears notifications. */
+  markRead(conversationId: string, messageId: string): Promise<undefined>
+  /** Clears notifications without telling the network. */
+  viewed(conversationId: string): void
+  setMuted(conversationId: string, muted: boolean): void
+  setNotifyPolicy(policy: SessionNotifyPolicy): void
+  download(conversationId: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer>
+  /** Searches the stored chats, newest first. */
+  search(text: string, conversationId: string | undefined | null, max: number): Promise<Array<StoredSearchHit>>
+  /**
+   * Ends the live connection and lets go of the store; no events follow and
+   * later calls fail with `Closed`. Idempotent.
+   */
+  close(): void
+}
+
+/**
+ * A workspace with only the signed-in account, `U0ME`, in it. The methods
+ * ending in `As` act as another person.
+ */
+export declare class NativeMockSlackServer {
+  static start(): Promise<NativeMockSlackServer>
+  get baseUrl(): string
+  get token(): string
+  get appToken(): string
+  get userId(): string
+  addUser(userId: string, name: string): void
+  /** Adds a channel with the account and `others` in it. */
+  addChannel(channelId: string, name: string, others: Array<string>): void
+  addDirectMessage(channelId: string, other: string): void
+  addGroupMessage(channelId: string, others: Array<string>): void
+  /**
+   * `text` is in Slack's markup, so `<@U0ME>` mentions the account.
+   * Returns the message's ts.
+   */
+  postAs(userId: string, channelId: string, text: string, threadTs?: string | undefined | null): string
+  shareFileAs(userId: string, channelId: string, name: string, mimeType: string, data: Buffer): string
+  edit(channelId: string, ts: string, text: string): void
+  delete(channelId: string, ts: string): void
+  /** Oldest first, thread replies included. */
+  messages(channelId: string): Array<MockSlackMessage>
+  readUpTo(channelId: string): string | null
+  /** Refuses the token from now on. */
+  revoke(): void
+  /** Answers the next call of a Web API method with a Slack error code. */
+  refuseNext(method: string, code: string): void
+  /** Cuts the live connection. */
+  dropConnection(): void
+  /** Waits until `count` live connections were made in total. */
+  connected(count: number): Promise<undefined>
+  /** Stops the server. Idempotent. */
+  close(): void
+}
+
 /** An in-memory Teams chat service whose account is `userId`. */
 export declare class NativeMockTeamsServer {
   constructor(userId: string, displayName: string)
@@ -235,6 +312,30 @@ export interface MessagingOutboundMedia {
   caption?: string
 }
 
+export type MessagingSessionEvent =
+  | { kind: 'messageAdded', message: StoredMessage }
+  | { kind: 'messageEdited', message: StoredMessage }
+  | { kind: 'messageDeleted', conversationId: string, messageId: string }
+  | { kind: 'typing', conversationId: string, userId: string }
+  | { kind: 'changed', conversationId: string }
+  | { kind: 'refreshed' }
+  | { kind: 'notify', notification: SessionNotification, totalUnread: number }
+  | { kind: 'retract', conversationId: string, messageId: string, totalUnread: number }
+  | { kind: 'clear', conversationId: string, totalUnread: number }
+  | { kind: 'status', state: SessionState }
+
+export interface MockSlackMessage {
+  /** The message id. */
+  ts: string
+  userId?: string
+  text: string
+  /** The first message of its thread. */
+  threadTs?: string
+  fileNames: Array<string>
+  /** Slack emoji names. */
+  reactions: Array<string>
+}
+
 export interface MockTeamsMessage {
   id: string
   /** The sender's user id. */
@@ -284,6 +385,90 @@ export interface NativeWhatsAppConnectorOptions {
   printQr?: boolean
 }
 
+export interface SessionAccount {
+  provider: string
+  userId: string
+  displayName?: string
+  workspaceId?: string
+  /** Untrusted provider text. */
+  workspaceName?: string
+}
+
+export interface SessionDraft {
+  /** Plain text. */
+  text: string
+  mentions?: Array<SessionMention>
+  /** Answers this message, in its thread where the network has threads. */
+  replyTo?: string
+  files?: Array<SessionFile>
+}
+
+export interface SessionFile {
+  data: Buffer
+  filename: string
+  mimeType: string
+}
+
+export interface SessionMention {
+  userId: string
+  displayName: string
+}
+
+/** Newest first. */
+export interface SessionMessagePage {
+  messages: Array<StoredMessage>
+  /** Pass it back for the next older page. */
+  next?: string
+}
+
+/** One notification to show, replacing any earlier one of the conversation. */
+export interface SessionNotification {
+  conversationId: string
+  messageId: string
+  /** The chat's or channel's name. Untrusted provider text. */
+  title?: string
+  sender?: string
+  /** One plain line, at most 140 characters. Untrusted provider text. */
+  preview: string
+  /** `direct`, `mention`, `reply` or `group`. */
+  reason: string
+  /** Unread messages in the conversation, this one included. */
+  unread: number
+  atMs?: number
+}
+
+export interface SessionNotifyPolicy {
+  /**
+   * `all`, `mentionsAndReplies` (default) or `off`, for group chats.
+   * Direct messages always notify.
+   */
+  groups?: string
+  /** The same choices for channels. */
+  channels?: string
+  /** Keep counting unread messages but notify nothing. */
+  doNotDisturb?: boolean
+}
+
+export interface SessionState {
+  /** The network refused the sign-in: connect again with a new one. */
+  signedOut: boolean
+  /** Live events are arriving. */
+  live: boolean
+}
+
+/** Tokens: never log this. */
+export interface SlackSessionOptions {
+  /** `xoxp-` (acts as the person) or `xoxb-` (as the app's bot). */
+  token: string
+  /** `xapp-` with `connections:write`, for live events. */
+  appToken?: string
+  /** Another address for the Web API: HTTPS, or HTTP on loopback for a mock. */
+  baseUrl?: string
+  notify?: SessionNotifyPolicy
+  /** Conversations muted in the app. */
+  muted?: Array<string>
+}
+
 export interface StoreAccount {
   provider: string
   userId: string
@@ -328,6 +513,8 @@ export interface StoredMessage {
   text: string
   html?: string
   replyTo?: string
+  /** Replies in the message's thread, when the network says so. */
+  replyCount?: number
   attachments: Array<StoredAttachment>
   reactions?: Array<StoredReaction>
 }

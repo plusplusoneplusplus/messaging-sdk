@@ -25,10 +25,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 
-pub const TOKEN: &str = "xoxb-mock";
+pub const TOKEN: &str = "xoxp-mock";
 pub const APP_TOKEN: &str = "xapp-mock";
 /// The account the mock's token belongs to.
 pub const ME: &str = "U0ME";
+/// The workspace's id.
+pub const TEAM: &str = "T0MOCK";
 
 type Refusal = &'static str;
 
@@ -57,7 +59,8 @@ struct Stored {
 struct State {
     address: String,
     revoked: bool,
-    clock: u64,
+    /// Microseconds of the newest ts.
+    clock: i64,
     next_id: u64,
     users: BTreeMap<String, User>,
     away: HashSet<String>,
@@ -149,6 +152,21 @@ impl Controller {
         let channel =
             Channel { id: id.into(), user: Some(other.into()), is_im: true, ..Channel::default() };
         self.0.lock().add_room(channel, vec![other.into()]);
+    }
+
+    pub fn add_group_message(&self, id: &str, others: &[&str]) {
+        let channel = Channel {
+            id: id.into(),
+            name: Some(format!("mpdm-{}-1", others.join("--").to_lowercase())),
+            is_mpim: true,
+            ..Channel::default()
+        };
+        self.0.lock().add_room(channel, others.iter().map(|o| o.to_string()).collect());
+    }
+
+    /// The account read up to `ts` on another device.
+    pub fn read_elsewhere(&self, channel: &str, ts: &str) {
+        self.0.lock().room(channel).expect("the channel exists").read_up_to = Some(ts.into());
     }
 
     /// Someone writes `text`, in Slack's own markup (see [`escape_text`]).
@@ -314,8 +332,8 @@ impl State {
     }
 
     fn new_ts(&mut self) -> String {
-        self.clock += 1;
-        format!("{}.{:06}", 1_700_000_000 + self.clock, self.clock)
+        self.clock = (self.clock + 1).max(chrono::Utc::now().timestamp_micros());
+        format!("{}.{:06}", self.clock / 1_000_000, self.clock % 1_000_000)
     }
 
     fn add_room(&mut self, channel: Channel, others: Vec<String>) {
@@ -413,6 +431,8 @@ impl Mock {
             if let Some(root) = message.thread_ts.clone() {
                 let parent = state.message(channel, &root).map_err(|_| "thread_not_found")?;
                 parent.message.thread_ts = Some(root);
+                parent.message.reply_count = Some(parent.message.reply_count.unwrap_or(0) + 1);
+                message.parent_user_id = parent.message.user.clone();
             }
             let room = state.room(channel)?;
             room.messages.push(Posted { message: message.clone(), blocks });
@@ -523,7 +543,8 @@ impl Mock {
         }
         route!(
             AuthTest => |_, _| Ok(AuthTestReply {
-                team_id: "T0MOCK".into(),
+                team_id: TEAM.into(),
+                team: Some("Mock workspace".into()),
                 user_id: ME.into(),
                 user: Some("coc".into()),
                 bot_id: Some("B0ME".into()),
@@ -534,6 +555,21 @@ impl Mock {
                 let (channels, response_metadata) =
                     page(&all, request.limit, request.cursor.as_deref())?;
                 Ok(ChannelsReply { channels, response_metadata })
+            },
+            ConversationsInfo => |mock, request| {
+                let mut state = mock.lock();
+                let room = state.room(&request.channel)?;
+                let latest = room
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.message.thread_ts.as_ref().is_none_or(|root| *root == m.message.ts));
+                let channel = Channel {
+                    last_read: Some(room.read_up_to.clone().unwrap_or("0000000000.000000".into())),
+                    latest: latest.map(|m| m.message.clone()),
+                    ..room.channel.clone()
+                };
+                Ok(OpenReply { channel })
             },
             ConversationsMembers => |mock, request| {
                 let members = mock.lock().room(&request.channel)?.members.clone();

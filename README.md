@@ -12,6 +12,7 @@ Rust crates for messaging networks, one Cargo workspace. Teams, WhatsApp, Slack,
 | [`telegram`](crates/telegram) | Telegram bot client over the Bot API with long polling. No chat list or history: the Bot API has none. The `mock` feature adds an in-memory Bot API (`telegram::mock`) to test against |
 | [`matrix`](crates/matrix) | Matrix client for any homeserver over the client-server API. No end-to-end encryption, so it refuses to write into encrypted rooms. The `mock` feature adds an in-memory homeserver (`matrix::mock`) to test against |
 | [`messaging-store`](crates/messaging-store) | Local message store: the `MessageStore` trait (atomic write batches, merge rules, sync bookkeeping, send queue, local search), the host's `StoreHost` (location, key, retention), an in-memory backend, a SQLite backend for every platform (full-text search, retention) and conformance tests every backend runs. Contracts: [AGENTS.md](crates/messaging-store/AGENTS.md) |
+| [`messaging-session`](crates/messaging-session) | One signed-in account as a chat app shows it, for any `MessagingClient`: chats from the store, kept in step within the network's rate limit, channels from the network, live events and notifications. Used from Node (`MessagingSession`) and from Rust hosts |
 | [`messaging-rules`](crates/messaging-rules) | The decisions behind sync and the send queue, proved for every input with [Verus](https://github.com/verus-lang/verus). [What is proved](crates/messaging-rules/README.md) |
 | [`messaging-connector`](crates/messaging-connector) | Provider-neutral messaging contracts (`MessagingConnector`, inbound/outbound types). The `napi` feature derives N-API DTOs |
 | [`messaging-http`](crates/messaging-http) | Bounded HTTP and WebSocket transport for adapters over a public web API: HTTPS only (plain on loopback for tests), no redirects or retries, errors with delivery evidence |
@@ -31,8 +32,10 @@ This repo replaces [teams-sdk](https://github.com/plusplusoneplusplus/teams-sdk)
 ## Node bindings
 
 `node/` holds the N-API bindings: the `messaging-node` crate (Teams IC3
-session, WhatsApp messaging connector, local message store) and a TypeScript
-wrapper over it. `MessageStore` opens a store in an app-owned directory;
+session, WhatsApp messaging connector, local message store, messaging session)
+and a TypeScript wrapper over it. `MessagingSession.connectSlack` runs a Slack
+account on a store; `startMockSlackServer` serves an in-memory workspace to
+test against. `MessageStore` opens a store in an app-owned directory;
 `TeamsIc3Session.attachStore` keeps it in step (`syncOnce`, `backfill`, live
 `watch` events, and the offline send queue: `queueSend`, `flushOutbox`,
 `retrySend`, `discardSend`).

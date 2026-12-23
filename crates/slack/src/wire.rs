@@ -62,6 +62,9 @@ pub struct AuthTest {}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthTestReply {
     pub team_id: String,
+    /// The workspace's name.
+    #[serde(default)]
+    pub team: Option<String>,
     pub user_id: String,
     #[serde(default)]
     pub user: Option<String>,
@@ -79,7 +82,7 @@ pub struct UsersConversations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ChannelsReply {
     pub channels: Vec<Channel>,
     #[serde(default)]
@@ -87,7 +90,7 @@ pub struct ChannelsReply {
 }
 method!(UsersConversations => "users.conversations", ChannelsReply);
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,7 +104,19 @@ pub struct Channel {
     pub is_mpim: bool,
     #[serde(default)]
     pub is_archived: bool,
+    /// The account's read position. Only `conversations.info` gives this and
+    /// `latest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<Message>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConversationsInfo {
+    pub channel: String,
+}
+method!(ConversationsInfo => "conversations.info", OpenReply);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConversationsMembers {
@@ -164,6 +179,12 @@ pub struct Message {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_ts: Option<String>,
+    /// On a reply: who started the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_user_id: Option<String>,
+    /// On a message that started a thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited: Option<Edited>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -299,7 +320,7 @@ pub struct ConversationsOpen {
     /// Comma-separated.
     pub users: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OpenReply {
     pub channel: Channel,
 }

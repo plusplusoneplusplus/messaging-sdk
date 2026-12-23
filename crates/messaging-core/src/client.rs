@@ -38,6 +38,10 @@ pub struct Capabilities {
 pub trait MessagingClient: Send + Sync {
     fn account(&self) -> Account;
     fn capabilities(&self) -> Capabilities;
+    /// `None` on networks without workspaces.
+    fn workspace(&self) -> Option<Workspace> {
+        None
+    }
 
     /// The live event stream. Adapters may allow only one subscriber.
     fn events(&self) -> Result<EventStream> {
@@ -45,6 +49,11 @@ pub trait MessagingClient: Send + Sync {
     }
 
     async fn conversations(&self, _cursor: Option<&Cursor>) -> Result<Page<Conversation>> {
+        unsupported()
+    }
+    /// One conversation with what a list may leave out: its last message and
+    /// the account's read position.
+    async fn conversation(&self, _conversation: &ConversationId) -> Result<Conversation> {
         unsupported()
     }
     async fn participants(
@@ -58,6 +67,16 @@ pub trait MessagingClient: Send + Sync {
     async fn messages(
         &self,
         _conversation: &ConversationId,
+        _cursor: Option<&Cursor>,
+    ) -> Result<Page<Message>> {
+        unsupported()
+    }
+
+    /// A message and the replies in its thread, newest first.
+    async fn thread(
+        &self,
+        _conversation: &ConversationId,
+        _root: &MessageId,
         _cursor: Option<&Cursor>,
     ) -> Result<Page<Message>> {
         unsupported()

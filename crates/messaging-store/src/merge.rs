@@ -34,7 +34,7 @@ pub fn conversation(stored: Option<&Conversation>, incoming: &Conversation) -> C
 ///   the stored copy was edited later, or was edited and the incoming copy
 ///   was not.
 /// - Fields the incoming copy does not know (`mentions`, `reactions`,
-///   `author_name`, `reply_to`) keep their stored value.
+///   `author_name`, `reply_to`, `reply_to_author`, `reply_count`) keep their stored value.
 pub fn message(stored: Option<&Message>, tombstoned: bool, incoming: &Message) -> Message {
     let incoming = storable(incoming);
     if tombstoned || stored.is_some_and(|s| s.deleted) || incoming.deleted {
@@ -51,6 +51,8 @@ pub fn message(stored: Option<&Message>, tombstoned: bool, incoming: &Message) -
     out.mentions = out.mentions.or_else(|| stored.mentions.clone());
     out.author_name = out.author_name.or_else(|| stored.author_name.clone());
     out.reply_to = out.reply_to.or_else(|| stored.reply_to.clone());
+    out.reply_to_author = out.reply_to_author.or_else(|| stored.reply_to_author.clone());
+    out.reply_count = incoming.reply_count.or(stored.reply_count);
     // Reactions change without an edit: the newest report wins either way.
     out.reactions = incoming.reactions.clone().or_else(|| stored.reactions.clone());
     out.sent_at = stored.sent_at.or(incoming.sent_at);

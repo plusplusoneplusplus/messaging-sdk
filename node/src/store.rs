@@ -19,13 +19,13 @@ pub(crate) fn error(value: MessagingError) -> Error {
     Error::from_reason(format!("[messaging]{}", serde_json::to_string(&value.safe()).unwrap()))
 }
 
-fn invalid() -> Error {
+pub(crate) fn invalid() -> Error {
     error(MessagingError::new(ErrorCode::Invalid))
 }
 
 const MAX_LIMIT: u32 = 1000;
 
-fn limit(value: u32) -> Result<usize> {
+pub(crate) fn limit(value: u32) -> Result<usize> {
     if value == 0 || value > MAX_LIMIT {
         return Err(invalid());
     }
@@ -98,6 +98,8 @@ pub struct StoredMessage {
     pub text: String,
     pub html: Option<String>,
     pub reply_to: Option<String>,
+    /// Replies in the message's thread, when the network says so.
+    pub reply_count: Option<u32>,
     pub attachments: Vec<StoredAttachment>,
     pub reactions: Option<Vec<StoredReaction>>,
 }
@@ -169,7 +171,7 @@ impl StoredMessagesQuery {
     }
 }
 
-fn kind_name(kind: ConversationKind) -> &'static str {
+pub(crate) fn kind_name(kind: ConversationKind) -> &'static str {
     match kind {
         ConversationKind::Direct => "direct",
         ConversationKind::Group => "group",
@@ -197,6 +199,7 @@ pub(crate) fn to_message(m: Message) -> StoredMessage {
         text: m.body.text,
         html: m.body.untrusted_html,
         reply_to: m.reply_to.map(|id| id.as_str().into()),
+        reply_count: m.reply_count,
         attachments: m
             .attachments
             .into_iter()
@@ -228,7 +231,7 @@ pub(crate) fn to_message(m: Message) -> StoredMessage {
     }
 }
 
-fn to_conversation(c: Conversation) -> StoredConversation {
+pub(crate) fn to_conversation(c: Conversation) -> StoredConversation {
     StoredConversation {
         id: c.id.as_str().into(),
         kind: kind_name(c.kind).into(),
@@ -243,7 +246,7 @@ fn to_conversation(c: Conversation) -> StoredConversation {
     }
 }
 
-fn to_hit(h: SearchHit) -> StoredSearchHit {
+pub(crate) fn to_hit(h: SearchHit) -> StoredSearchHit {
     StoredSearchHit {
         conversation_id: h.conversation.as_str().into(),
         message_id: h.position.id.as_str().into(),

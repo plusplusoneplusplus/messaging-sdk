@@ -6,9 +6,9 @@ use messaging_core::{
     async_trait, Account, Attachment, AttachmentKind, Author, Availability, Body, Capabilities,
     Conversation, ConversationId, ConversationKind, Cursor, Draft, ErrorCode, EventStream, Message,
     MessageId, MessagingClient, MessagingError, OutboundAttachment, Page, Participant, Presence,
-    Reaction, Result, UserId,
+    Reaction, Result, UserId, Workspace,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -27,6 +27,8 @@ const NAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// Unknown names looked up for one page of messages; the rest stay ids.
 const NAME_LOOKUPS: usize = 20;
 const MAX_CACHED: usize = 10_000;
+/// Threads read for one page of a direct message.
+const INLINE_THREADS: usize = 10;
 
 pub struct SlackOptions {
     /// `xoxb-` acts as the app's bot, `xoxp-` as the person who installed it.
@@ -60,6 +62,7 @@ pub struct SlackClient {
 pub(crate) struct Inner {
     pub api: Api,
     account: Account,
+    workspace: Workspace,
     cache: Mutex<Cache>,
     /// Slack splits events over all open sockets, so there can be only one.
     pub live: AtomicBool,
@@ -71,16 +74,29 @@ struct Cache {
     names: HashMap<String, Option<String>>,
     /// Which thread a message belongs to: `(channel, ts)` to the parent's ts.
     threads: HashMap<(String, String), String>,
+    /// Group direct messages: their ids look like channels'.
+    groups: HashSet<String>,
 }
 
 impl SlackClient {
-    /// Checks the token and learns whose it is.
+    /// Checks the tokens and learns whose they are.
     pub async fn connect(options: SlackOptions) -> Result<Self> {
         let api = Api::new(&options.base_url, options.token, options.app_token)?;
         let me = api.call(&wire::AuthTest {}).await?;
+        if api.has_app_token() {
+            // Slack has no other check for this token. The address stays unused.
+            api.call(&wire::AppsConnectionsOpen {}).await?;
+        }
         let account =
             Account { provider: "slack", id: UserId::new(me.user_id), display_name: me.user };
-        let inner = Inner { api, account, cache: Mutex::default(), live: AtomicBool::new(false) };
+        let workspace = Workspace { id: me.team_id, name: me.team };
+        let inner = Inner {
+            api,
+            account,
+            workspace,
+            cache: Mutex::default(),
+            live: AtomicBool::new(false),
+        };
         Ok(Self { inner: Arc::new(inner), event_capacity: options.event_capacity })
     }
 
@@ -140,6 +156,22 @@ impl SlackClient {
         ts.map(MessageId::new).ok_or_else(|| MessagingError::unknown(ErrorCode::Timeout))
     }
 
+    /// Puts thread replies among a page of a chat's messages, by time.
+    async fn add_replies(&self, target: &Target, messages: &mut Vec<wire::Message>) -> Result<()> {
+        let started = |m: &&wire::Message| m.reply_count.is_some_and(|n| n > 0);
+        let roots: Vec<_> =
+            messages.iter().filter(started).take(INLINE_THREADS).map(|m| m.ts.clone()).collect();
+        for root in roots {
+            for reply in self.thread_messages(target, &root).await? {
+                if messages.iter().all(|m| m.ts != reply.ts) {
+                    messages.push(reply);
+                }
+            }
+        }
+        messages.sort_by_key(|m| std::cmp::Reverse(order(&m.ts)));
+        Ok(())
+    }
+
     async fn thread_messages(&self, target: &Target, root: &str) -> Result<Vec<wire::Message>> {
         let mut out = vec![];
         let mut cursor = None;
@@ -173,6 +205,16 @@ impl Inner {
             cache.threads.clear();
         }
         cache.threads.insert(key, root.to_owned());
+    }
+
+    /// A direct or group direct message, not a channel.
+    fn is_chat(&self, channel: &str) -> bool {
+        channel.starts_with('D') || self.cache().groups.contains(channel)
+    }
+
+    fn remember_groups(&self, channels: &[Channel]) {
+        let groups = channels.iter().filter(|c| c.is_mpim).map(|c| c.id.clone());
+        self.cache().groups.extend(groups);
     }
 
     /// Display names for these users, from the cache or Slack. Names are a
@@ -264,6 +306,8 @@ impl Inner {
         out.body = Body::text(text);
         out.mentions = Some(mentions);
         out.reply_to = (root != message.ts).then(|| MessageId::new(root));
+        out.reply_to_author = message.parent_user_id.map(UserId::new);
+        out.reply_count = message.reply_count;
         out.attachments = message.files.into_iter().map(attachment).collect();
         out.reactions = Some(
             message
@@ -317,6 +361,12 @@ fn target(id: &ConversationId) -> Result<Target> {
         None => (id.as_str(), None),
     };
     Ok(Target { channel: slack_id(channel)?.to_owned(), thread })
+}
+
+/// Sorts timestamps by time.
+fn order(ts: &str) -> (u64, u64) {
+    let (seconds, fraction) = ts.split_once('.').unwrap_or((ts, ""));
+    (seconds.parse().unwrap_or(0), fraction.parse().unwrap_or(0))
 }
 
 /// `1355517523.000005` is seconds and microseconds.
@@ -415,6 +465,8 @@ fn conversation(channel: Channel, names: &HashMap<String, String>) -> Conversati
     let mut out = Conversation::new(channel.id, kind);
     out.title = match &channel.user {
         Some(user) if channel.is_im => names.get(user).cloned(),
+        // Made up by Slack from handles: `mpdm-ana--ben--1`.
+        _ if channel.is_mpim => None,
         _ => channel.name,
     };
     out.archived = Some(channel.is_archived);
@@ -425,6 +477,10 @@ fn conversation(channel: Channel, names: &HashMap<String, String>) -> Conversati
 impl MessagingClient for SlackClient {
     fn account(&self) -> Account {
         self.inner.account.clone()
+    }
+
+    fn workspace(&self) -> Option<Workspace> {
+        Some(self.inner.workspace.clone())
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -468,7 +524,7 @@ impl MessagingClient for SlackClient {
     }
 
     /// The conversations the account is in. Slack's list has no read state or
-    /// last message.
+    /// last message; [`MessagingClient::conversation`] does.
     async fn conversations(&self, cursor: Option<&Cursor>) -> Result<Page<Conversation>> {
         let request = wire::UsersConversations {
             types: "public_channel,private_channel,mpim,im".into(),
@@ -477,12 +533,47 @@ impl MessagingClient for SlackClient {
             cursor: paging(cursor)?,
         };
         let page = self.inner.api.call(&request).await?;
+        self.inner.remember_groups(&page.channels);
         let people: Vec<_> = page.channels.iter().filter_map(|c| c.user.clone()).collect();
         let names = self.inner.names(people).await;
         Ok(Page {
             items: page.channels.into_iter().map(|c| conversation(c, &names)).collect(),
             next: next(page.response_metadata),
         })
+    }
+
+    async fn conversation(&self, conversation_id: &ConversationId) -> Result<Conversation> {
+        let id = target(conversation_id)?.channel;
+        let mut channel =
+            self.inner.api.call(&wire::ConversationsInfo { channel: id.clone() }).await?.channel;
+        self.inner.remember_groups(std::slice::from_ref(&channel));
+        // `latest` may be a notice, or missing.
+        let mut latest = channel.latest.take().filter(is_content);
+        if latest.is_none() {
+            let request = ConversationsHistory { channel: id.clone(), limit: 10, cursor: None };
+            let page = self.inner.api.call(&request).await?;
+            latest = page.messages.into_iter().find(is_content);
+        }
+        let last_read = channel.last_read.take();
+        let group = channel.is_mpim;
+        let names = self.inner.names(channel.user.clone()).await;
+        let mut out = conversation(channel, &names);
+        if group {
+            let people = self.participants(conversation_id, None).await?.items;
+            let names: Vec<_> =
+                people.into_iter().filter(|p| !p.is_self).filter_map(|p| p.display_name).collect();
+            out.title = (!names.is_empty()).then(|| names.join(", "));
+        }
+        let latest = self.inner.messages(&id, &out.id, latest.into_iter().collect()).await;
+        out.last_message = latest.into_iter().next();
+        out.last_activity = out.last_message.as_ref().and_then(|m| m.sent_at);
+        // Empty when nothing was ever read.
+        out.unread = last_read.as_ref().map(|read| {
+            let newer = |m: &Message| !m.from_self && order(m.id.as_str()) > order(read);
+            out.last_message.as_ref().is_some_and(newer)
+        });
+        out.read_up_to = last_read.filter(|ts| timestamp(ts).is_ok()).map(MessageId::new);
+        Ok(out)
     }
 
     async fn participants(
@@ -509,7 +600,9 @@ impl MessagingClient for SlackClient {
         })
     }
 
-    /// A channel's own messages, or for a thread id the whole thread.
+    /// A channel's own messages, or for a thread id the whole thread. Direct
+    /// messages come with the replies in their threads: people write there
+    /// without noticing, and a chat shows one list.
     async fn messages(
         &self,
         conversation: &ConversationId,
@@ -523,11 +616,26 @@ impl MessagingClient for SlackClient {
                 let request =
                     ConversationsHistory { channel: target.channel.clone(), limit: PAGE, cursor };
                 let page = self.inner.api.call(&request).await?;
-                (page.messages, next(page.response_metadata))
+                let mut messages = page.messages;
+                if self.inner.is_chat(&target.channel) {
+                    self.add_replies(&target, &mut messages).await?;
+                }
+                (messages, next(page.response_metadata))
             }
         };
         let items = self.inner.messages(&target.channel, conversation, messages).await;
         Ok(Page { items, next })
+    }
+
+    async fn thread(
+        &self,
+        conversation: &ConversationId,
+        root: &MessageId,
+        _cursor: Option<&Cursor>,
+    ) -> Result<Page<Message>> {
+        let target = target(conversation)?;
+        let messages = self.thread_messages(&target, timestamp(root.as_str())?).await?;
+        Ok(Page::last(self.inner.messages(&target.channel, conversation, messages).await))
     }
 
     /// Text is sent literally. `reply_to` answers in that message's thread.
