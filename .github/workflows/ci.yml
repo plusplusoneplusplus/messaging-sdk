@@ -18,6 +18,11 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in CI builds: test binaries link faster (much faster on
+  # Windows) and the Rust cache is smaller to restore and save. Panics still
+  # report file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   check:
@@ -35,6 +40,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # PRs restore main's cache but don't save their own: saving took up
+          # to 3 minutes a job and PR caches crowd out main's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check, lint and test
         shell: bash
         run: scripts/ci.sh
