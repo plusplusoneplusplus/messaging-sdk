@@ -9,7 +9,9 @@ use crate::store::{
     StoredConversation, StoredMessage, StoredSearchHit,
 };
 use messaging_core::notify::{GroupAlerts, NotifyPolicy, Reason};
-use messaging_core::{Draft, Mention, MessagingClient, OutboundAttachment};
+use messaging_core::{
+    Draft, ErrorCode, Mention, MessagingClient, MessagingError, OutboundAttachment,
+};
 use messaging_session::{ChatSession, SessionEvent, SessionOptions, SessionStatus};
 use messaging_store::{MessageStore, SearchQuery};
 use napi::{
@@ -19,7 +21,10 @@ use napi::{
 };
 use napi_derive::napi;
 use slack::{SlackClient, SlackOptions};
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
 
 /// Largest attachment JavaScript may ask for.
 const MAX_DOWNLOAD: u32 = 100 * 1024 * 1024;
@@ -257,10 +262,20 @@ type Callback =
 /// One signed-in account. The store it was made with may hold others too.
 #[napi]
 pub struct NativeMessagingSession {
-    session: Arc<ChatSession>,
+    /// `None` once closed, so the store's files are free without waiting for
+    /// JavaScript to collect this object.
+    session: Mutex<Option<Arc<ChatSession>>>,
 }
 
 impl NativeMessagingSession {
+    fn session(&self) -> Result<Arc<ChatSession>> {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| error(MessagingError::new(ErrorCode::Closed)))
+    }
+
     fn run<'env, T, F>(
         &self,
         env: &'env Env,
@@ -270,7 +285,7 @@ impl NativeMessagingSession {
         T: napi::bindgen_prelude::ToNapiValue + Send + 'static,
         F: Future<Output = messaging_core::Result<T>> + Send + 'static,
     {
-        let work = work(self.session.clone());
+        let work = work(self.session()?);
         env.spawn_future(async move { work.await.map_err(error) })
     }
 }
@@ -310,37 +325,38 @@ impl NativeMessagingSession {
                 callback.call(event.into(), ThreadsafeFunctionCallMode::NonBlocking);
             })
             .map_err(error)?;
-            Ok(Self { session: Arc::new(session) })
+            Ok(Self { session: Mutex::new(Some(Arc::new(session))) })
         })
     }
 
     #[napi]
-    pub fn account(&self) -> SessionAccount {
-        let account = self.session.account();
-        let workspace = self.session.workspace();
-        SessionAccount {
+    pub fn account(&self) -> Result<SessionAccount> {
+        let session = self.session()?;
+        let account = session.account();
+        let workspace = session.workspace();
+        Ok(SessionAccount {
             provider: account.provider.into(),
             user_id: account.id.to_string(),
             display_name: account.display_name,
             workspace_id: workspace.as_ref().map(|w| w.id.clone()),
             workspace_name: workspace.and_then(|w| w.name),
-        }
+        })
     }
 
     #[napi]
-    pub fn state(&self) -> SessionState {
-        self.session.status().into()
+    pub fn state(&self) -> Result<SessionState> {
+        Ok(self.session()?.status().into())
     }
 
     #[napi]
-    pub fn total_unread(&self) -> u32 {
-        self.session.total_unread()
+    pub fn total_unread(&self) -> Result<u32> {
+        Ok(self.session()?.total_unread())
     }
 
     /// `direct`, `group`, `channel`..., once the session has met it.
     #[napi]
-    pub fn kind(&self, conversation_id: String) -> Option<&'static str> {
-        self.session.kind(&conversation_id.into()).map(kind_name)
+    pub fn kind(&self, conversation_id: String) -> Result<Option<&'static str>> {
+        Ok(self.session()?.kind(&conversation_id.into()).map(kind_name))
     }
 
     /// Direct and group chats, newest activity first.
@@ -472,18 +488,20 @@ impl NativeMessagingSession {
 
     /// Clears notifications without telling the network.
     #[napi]
-    pub fn viewed(&self, conversation_id: String) {
-        self.session.viewed(&conversation_id.into());
+    pub fn viewed(&self, conversation_id: String) -> Result<()> {
+        self.session()?.viewed(&conversation_id.into());
+        Ok(())
     }
 
     #[napi]
-    pub fn set_muted(&self, conversation_id: String, muted: bool) {
-        self.session.set_muted(&conversation_id.into(), muted);
+    pub fn set_muted(&self, conversation_id: String, muted: bool) -> Result<()> {
+        self.session()?.set_muted(&conversation_id.into(), muted);
+        Ok(())
     }
 
     #[napi]
     pub fn set_notify_policy(&self, policy: SessionNotifyPolicy) -> Result<()> {
-        self.session.set_policy(policy.policy()?);
+        self.session()?.set_policy(policy.policy()?);
         Ok(())
     }
 
@@ -529,9 +547,12 @@ impl NativeMessagingSession {
         )
     }
 
-    /// Ends the live connection; no events follow. Idempotent.
+    /// Ends the live connection and lets go of the store; no events follow and
+    /// later calls fail with `Closed`. Idempotent.
     #[napi]
     pub fn close(&self) {
-        self.session.close();
+        if let Some(session) = self.session.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            session.close();
+        }
     }
 }

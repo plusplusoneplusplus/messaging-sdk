@@ -163,7 +163,10 @@ export declare class NativeMessagingSession {
   download(conversationId: string, messageId: string, attachmentId: string, maxBytes: number): Promise<Buffer>
   /** Searches the stored chats, newest first. */
   search(text: string, conversationId: string | undefined | null, max: number): Promise<Array<StoredSearchHit>>
-  /** Ends the live connection; no events follow. Idempotent. */
+  /**
+   * Ends the live connection and lets go of the store; no events follow and
+   * later calls fail with `Closed`. Idempotent.
+   */
   close(): void
 }
 

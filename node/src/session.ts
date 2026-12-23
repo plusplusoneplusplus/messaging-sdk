@@ -38,16 +38,16 @@ export class MessagingSession {
         catch (error) { return decodeMessagingError(error); }
     }
 
-    get account(): SessionAccount { return this.native.account(); }
-    get state(): SessionState { return this.native.state(); }
+    get account(): SessionAccount { return this.now(n => n.account()); }
+    get state(): SessionState { return this.now(n => n.state()); }
     /** Unread messages that count for a badge, since the session started. */
-    get totalUnread(): number { return this.native.totalUnread(); }
+    get totalUnread(): number { return this.now(n => n.totalUnread()); }
 
     /**
      * `direct`, `group` or `channel`: known for every conversation an event
      * names, and for every one listed or read.
      */
-    kind(conversationId: string): string | undefined { return this.native.kind(conversationId) ?? undefined; }
+    kind(conversationId: string): string | undefined { return this.now(n => n.kind(conversationId)) ?? undefined; }
 
     /** Direct and group chats someone has written in, newest activity first. */
     chats(): Promise<StoredConversation[]> { return this.run(n => n.chats()); }
@@ -75,15 +75,20 @@ export class MessagingSession {
     }
 
     /** Clears notifications without telling the network. */
-    viewed(conversationId: string): void { this.native.viewed(conversationId); }
+    viewed(conversationId: string): void { this.now(n => n.viewed(conversationId)); }
     /** Mutes in this app only; pass the muted ones again when connecting. */
-    setMuted(conversationId: string, muted: boolean): void { this.native.setMuted(conversationId, muted); }
-    setNotifyPolicy(policy: SessionNotifyPolicy): void {
-        try { this.native.setNotifyPolicy(policy); } catch (error) { decodeMessagingError(error); }
-    }
+    setMuted(conversationId: string, muted: boolean): void { this.now(n => n.setMuted(conversationId, muted)); }
+    setNotifyPolicy(policy: SessionNotifyPolicy): void { this.now(n => n.setNotifyPolicy(policy)); }
 
-    /** Ends the live connection; no events follow. */
+    /**
+     * Ends the live connection and lets go of the store; no events follow and
+     * later calls fail with `Closed`.
+     */
     close(): void { this.native.close(); }
+
+    private now<T>(work: (native: Bindings.NativeMessagingSession) => T): T {
+        try { return work(this.native); } catch (error) { return decodeMessagingError(error); }
+    }
 
     private async run<T>(work: (native: Bindings.NativeMessagingSession) => Promise<T>): Promise<T> {
         try { return await work(this.native); } catch (error) { return decodeMessagingError(error); }

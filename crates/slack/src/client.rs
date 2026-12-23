@@ -79,10 +79,14 @@ struct Cache {
 }
 
 impl SlackClient {
-    /// Checks the token and learns whose it is.
+    /// Checks the tokens and learns whose they are.
     pub async fn connect(options: SlackOptions) -> Result<Self> {
         let api = Api::new(&options.base_url, options.token, options.app_token)?;
         let me = api.call(&wire::AuthTest {}).await?;
+        if api.has_app_token() {
+            // Slack has no other check for this token. The address stays unused.
+            api.call(&wire::AppsConnectionsOpen {}).await?;
+        }
         let account =
             Account { provider: "slack", id: UserId::new(me.user_id), display_name: me.user };
         let workspace = Workspace { id: me.team_id, name: me.team };

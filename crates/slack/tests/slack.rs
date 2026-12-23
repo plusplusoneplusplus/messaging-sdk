@@ -148,7 +148,11 @@ async fn passes_conformance() {
 #[tokio::test]
 async fn a_bad_token_or_address_fails_to_connect() {
     let server = MockServer::start().await;
-    let bad = SlackOptions { base_url: server.base_url(), ..SlackOptions::new("xoxb-wrong") };
+    let bad = SlackOptions { base_url: server.base_url(), ..SlackOptions::new("xoxp-wrong") };
+    let error = SlackClient::connect(bad).await.err().unwrap();
+    assert_eq!(error.code, ErrorCode::Authentication);
+    let options = SlackOptions { base_url: server.base_url(), ..SlackOptions::new(TOKEN) };
+    let bad = SlackOptions { app_token: Some("xapp-wrong".into()), ..options };
     let error = SlackClient::connect(bad).await.err().unwrap();
     assert_eq!(error.code, ErrorCode::Authentication);
     let plain = SlackOptions { base_url: "http://slack.com/api".into(), ..SlackOptions::new("x") };

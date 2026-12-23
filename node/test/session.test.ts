@@ -12,7 +12,7 @@ async function workspace(): Promise<{ slack: MockSlackServer; store: MessageStor
     const slack = await startMockSlackServer();
     cleanup.push(() => slack.close());
     const directory = mkdtempSync(join(tmpdir(), 'messaging-session-'));
-    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+    cleanup.push(() => rmSync(directory, { recursive: true, force: true, maxRetries: 10 }));
     const store = new MessageStore({ directory });
     cleanup.push(() => store.close());
     slack.addUser('U0ANA', 'Ana');
@@ -93,8 +93,10 @@ describe('messaging session on the mock Slack', () => {
 
     it('refuses a wrong token and says so when one is revoked', async () => {
         const { slack, store } = await workspace();
-        await expect(MessagingSession.connectSlack(store, { token: 'xoxb-wrong', baseUrl: slack.baseUrl }, () => undefined))
+        await expect(MessagingSession.connectSlack(store, { token: 'xoxp-wrong', baseUrl: slack.baseUrl }, () => undefined))
             .rejects.toMatchObject({ name: 'MessagingError', code: 'Authentication' });
+        await expect(MessagingSession.connectSlack(store, { token: slack.token, appToken: 'xapp-wrong', baseUrl: slack.baseUrl }, () => undefined))
+            .rejects.toMatchObject({ code: 'Authentication' });
         await expect(MessagingSession.connectSlack(store, { token: 'x', baseUrl: 'http://example.com/api' }, () => undefined))
             .rejects.toMatchObject({ code: 'Configuration' });
         const { session, events } = await connect(slack, store);
@@ -102,5 +104,8 @@ describe('messaging session on the mock Slack', () => {
         await expect(session.send('D0ANA', { text: 'x' })).rejects.toMatchObject({ code: 'Authentication', delivery: 'Rejected' });
         await vi.waitFor(() => expect(events).toContainEqual({ kind: 'status', state: expect.objectContaining({ signedOut: true }) }));
         expect(session.state.signedOut).toBe(true);
+        session.close();
+        expect(() => session.state).toThrow(expect.objectContaining({ code: 'Closed' }));
+        await expect(session.chats()).rejects.toMatchObject({ code: 'Closed' });
     });
 });
