@@ -64,12 +64,23 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit
 
+  proofs:
+    # Proves messaging-rules with Verus (crates/messaging-rules/README.md). About a minute.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/verus.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   ci:
     # The single required check.
     if: always()
-    needs: [check, audit]
+    needs: [check, audit, proofs]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
         run: |
-          [ "${{ needs.check.result }}" = success ] && [ "${{ needs.audit.result }}" = success ]
+          [ "${{ needs.check.result }}" = success ] && [ "${{ needs.audit.result }}" = success ] \
+            && [ "${{ needs.proofs.result }}" = success ]
