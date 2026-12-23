@@ -55,7 +55,7 @@ struct Lifetime {
     cancellation: CancellationToken,
     session: Mutex<Option<Session>>,
     requests: Mutex<std::collections::HashMap<u32, CancellationToken>>,
-    watch: Mutex<Option<Arc<watch::Watch>>>,
+    watch: Mutex<Option<Arc<teams::live::LiveWatch>>>,
     engine: sync::EngineSlot,
     /// Set by `useMockServer`: every request and live event goes to it.
     mock: Mutex<Option<teams::mock::MockTeamsServer>>,

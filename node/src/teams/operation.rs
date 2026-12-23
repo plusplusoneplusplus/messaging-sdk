@@ -317,7 +317,7 @@ impl Request {
                 Collection::Chats => {
                     let page = state.chats(cursor.as_ref()).await?;
                     if let Some(watch) = super::watch::current(&state.owner) {
-                        watch.learn(&page.items, state.session.account().user.as_str());
+                        watch.learn(&page.items);
                     }
                     Ok(TeamsIc3Result::Chats { page: state.publish_chats(page)? })
                 }
