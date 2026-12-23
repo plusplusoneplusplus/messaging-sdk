@@ -171,7 +171,7 @@ impl StoredMessagesQuery {
     }
 }
 
-fn kind_name(kind: ConversationKind) -> &'static str {
+pub(crate) fn kind_name(kind: ConversationKind) -> &'static str {
     match kind {
         ConversationKind::Direct => "direct",
         ConversationKind::Group => "group",

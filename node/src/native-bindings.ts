@@ -138,6 +138,8 @@ export declare class NativeMessagingSession {
   account(): SessionAccount
   state(): SessionState
   totalUnread(): number
+  /** `direct`, `group`, `channel`..., once the session has met it. */
+  kind(conversationId: string): string | null
   /** Direct and group chats, newest activity first. */
   chats(): Promise<Array<StoredConversation>>
   /** The channels the account is in, by name. */

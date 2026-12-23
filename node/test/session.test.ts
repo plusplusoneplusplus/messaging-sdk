@@ -78,6 +78,7 @@ describe('messaging session on the mock Slack', () => {
             kind: 'notify', totalUnread: 1, notification: expect.objectContaining({ conversationId: 'D0ANA', messageId: id, sender: 'Ana', preview: 'ping', reason: 'direct' }),
         })), 10_000);
         expect(events).toContainEqual(expect.objectContaining({ kind: 'messageAdded', message: expect.objectContaining({ id, text: 'ping' }) }));
+        expect([session.kind('D0ANA'), session.kind('C0LAUNCH'), session.kind('C0NONE')]).toEqual(['direct', 'channel', undefined]);
         session.viewed('D0ANA');
         await vi.waitFor(() => expect(events).toContainEqual({ kind: 'clear', conversationId: 'D0ANA', totalUnread: 0 }));
 

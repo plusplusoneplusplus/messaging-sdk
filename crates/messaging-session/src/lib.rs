@@ -205,6 +205,12 @@ impl ChatSession {
         self.inner.notifier().total_unread()
     }
 
+    /// What a conversation is, once the session has met it: every one an
+    /// event names, and every one listed or read.
+    pub fn kind(&self, id: &ConversationId) -> Option<ConversationKind> {
+        self.inner.book().kinds.get(id).copied()
+    }
+
     /// The direct and group chats someone has written in, newest activity
     /// first, from the store.
     pub async fn chats(&self) -> Result<Vec<Conversation>> {

@@ -43,6 +43,12 @@ export class MessagingSession {
     /** Unread messages that count for a badge, since the session started. */
     get totalUnread(): number { return this.native.totalUnread(); }
 
+    /**
+     * `direct`, `group` or `channel`: known for every conversation an event
+     * names, and for every one listed or read.
+     */
+    kind(conversationId: string): string | undefined { return this.native.kind(conversationId) ?? undefined; }
+
     /** Direct and group chats someone has written in, newest activity first. */
     chats(): Promise<StoredConversation[]> { return this.run(n => n.chats()); }
     /** The channels the account is in, by name. */

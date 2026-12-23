@@ -5,7 +5,7 @@
 //! [`connect_slack`]: NativeMessagingSession::connect_slack
 
 use crate::store::{
-    error, invalid, limit, to_conversation, to_hit, to_message, NativeMessageStore,
+    error, invalid, kind_name, limit, to_conversation, to_hit, to_message, NativeMessageStore,
     StoredConversation, StoredMessage, StoredSearchHit,
 };
 use messaging_core::notify::{GroupAlerts, NotifyPolicy, Reason};
@@ -335,6 +335,12 @@ impl NativeMessagingSession {
     #[napi]
     pub fn total_unread(&self) -> u32 {
         self.session.total_unread()
+    }
+
+    /// `direct`, `group`, `channel`..., once the session has met it.
+    #[napi]
+    pub fn kind(&self, conversation_id: String) -> Option<&'static str> {
+        self.session.kind(&conversation_id.into()).map(kind_name)
     }
 
     /// Direct and group chats, newest activity first.
