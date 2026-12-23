@@ -16,7 +16,7 @@ cargo clippy --locked -p teams --all-targets --all-features -- -D warnings
 cargo clippy --locked -p teams --all-targets --no-default-features -- -D warnings
 cargo clippy --locked -p messaging-connector --all-targets --features napi -- -D warnings
 cargo clippy --locked -p whatsapp --all-targets --all-features -- -D warnings
-cargo clippy --locked -p slack --all-targets --all-features -- -D warnings
+cargo clippy --locked -p slack -p discord -p telegram -p matrix --all-targets --all-features -- -D warnings
 
 step "Tests"
 cargo test --locked --workspace
@@ -27,5 +27,5 @@ cargo test --locked -p teams --features client
 cargo test --locked -p teams --features mock
 cargo test --locked -p whatsapp --features client
 cargo test --locked -p whatsapp --features mock
-cargo test --locked -p slack --features mock
+cargo test --locked -p slack -p discord -p telegram -p matrix --features mock
 echo "::endgroup::"

@@ -92,3 +92,9 @@ fn backoff_grows_to_a_minute_and_resets() {
     backoff.reset();
     assert!(backoff.next_delay() <= Duration::from_secs(1));
 }
+
+#[test]
+fn routes_take_values_as_single_segments() {
+    let path = route("/rooms/{room}/send/{id}", &["!a/b:c", "1?x"]);
+    assert_eq!(path, "/rooms/%21a%2Fb%3Ac/send/1%3Fx");
+}
